@@ -78,7 +78,7 @@ este proyecto se creó usando OpenCode + Gentle AI y los modelos DeepSeek V4.1 F
   * Publishes SOC, voltage, current, temperature, state, cell data, statistics, …
   * Home Assistant autodiscovery (per-module and per-cell topics)
 * TFT display (ILI9341 240x320) with touch (XPT2046) — MAIN, MODULES, CELLS and STATUS screens,
-  dark/light theme, brightness, schedule/auto power-off
+  dark/light theme, brightness, schedule/auto power-off (one tap wakes the panel)
 * SD card logging and CSV export of PWR, BAT and History data
 * Flash new firmware over WiFi (OTA) — no need to disconnect from the battery
 * English/Spanish interface (web UI + display), selected at runtime
@@ -108,7 +108,7 @@ este proyecto se creó usando OpenCode + Gentle AI y los modelos DeepSeek V4.1 F
   * Publica SOC, tensión, corriente, temperatura, estado, datos de celdas, estadísticas, …
   * Autodescubrimiento para Home Assistant (topics por módulo y por celda)
 * Información en pantalla TFT (ILI9341 240x320) con táctil (XPT2046) — pantallas MAIN, MODULES, CELLS y STATUS,
-  tema claro/oscuro, brillo, programación horaria/apagado automático
+  tema claro/oscuro, brillo, programación horaria/apagado automático (un toque despierta la pantalla)
 * Registro en tarjeta SD y exportación CSV de datos PWR, BAT e History
 * Actualiza el firmware por WiFi (OTA) — sin necesidad de desconectar de la batería
 * Interfaz en inglés/español (web y pantalla), seleccionable en tiempo de ejecución
@@ -313,11 +313,15 @@ El planificador interroga la batería (`pwr` / `bat` / `stat`) a intervalos conf
 
 ## Architecture / Arquitectura
 
-Two FreeRTOS tasks, `loop()` is intentionally empty:
+Three FreeRTOS tasks, `loop()` is intentionally empty:
 
 * **Core 1 (priority 2)** — real-time UART pipeline: `Scheduler → UART → Parser → frameQueue`
+* **Core 1 (priority 1, every 25 ms)** — touch detection only: XPT2046 IRQ edge + raw read, then a
+  `TouchEvent` on a queue. The display code on Core 0 consumes that queue, so every TFT write stays on
+  one task. Detection lives on Core 1 because a stalled web client (up to 5 s) or a blocking WiFi call
+  on Core 0 would otherwise swallow taps — including the tap that wakes an auto power-off'd screen.
 * **Core 0 (priority 1)** — everything else: scheduler loop, MQTT publish, web server, WiFi manager,
-  display
+  display (touch events: wake + tap dispatch + drawing)
 
 ```
 PylontechMonitoring/
@@ -340,11 +344,16 @@ PylontechMonitoring/
 
 **----Español----**
 
-Dos tareas FreeRTOS, `loop()` está vacío a propósito:
+Tres tareas FreeRTOS, `loop()` está vacío a propósito:
 
 * **Núcleo 1 (prioridad 2)** — pipeline UART en tiempo real: `Scheduler → UART → Parser → frameQueue`
+* **Núcleo 1 (prioridad 1, cada 25 ms)** — solo detección táctil: flanco de IRQ del XPT2046 + lectura
+  cruda, y un `TouchEvent` en una cola. El código de pantalla del Núcleo 0 consume esa cola, de modo que
+  toda escritura TFT queda en una sola tarea. La detección vive en el Núcleo 1 porque un cliente web
+  bloqueado (hasta 5 s) o una llamada WiFi bloqueante en el Núcleo 0 se tragaría los toques, incluido el
+  toque que despierta una pantalla apagada automáticamente.
 * **Núcleo 0 (prioridad 1)** — todo lo demás: bucle del planificador, publicación MQTT, servidor web,
-  gestor WiFi, pantalla
+  gestor WiFi, pantalla (eventos táctiles: despertar + despacho del toque + dibujo)
 
 ```
 PylontechMonitoring/
