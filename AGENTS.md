@@ -22,6 +22,7 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
     PylontechMonitoring
   ```
   The fresh app image lands in `~/.cache/arduino/sketches/<hash>/PylontechMonitoring.ino.bin` (`<hash>` = CID of the sketch sources; `ls -dt ~/.cache/arduino/sketches/*/` shows the newest). Verify it's the right build by **mtime**, not by content: `stat -c '%y %n' ~/.cache/arduino/sketches/*/PylontechMonitoring.ino.bin` must be newer than the moment you started the compile. Do NOT use `strings <bin> | grep -c <token>` to prove a build unless `<token>` is a real string literal in the firmware: short tokens that exist only as numeric constants or in comments are folded/absent, so the check returns 0 for a perfectly correct build. To prove a specific code change is inside the image, grep for a string literal you just added or changed, e.g. `strings <bin> | grep -c 'Module data, Cells data'`.
+- **DANGER**: `PylontechMonitoring/build/esp32.esp32.esp32/PylontechMonitoring.ino.bin` is an **old Arduino-IDE artifact** — never flash it via OTA. Doing so on 2026-09-23 downgraded the device to a pre-pin-fix build (TX=22/RX=35, German logs) and the battery stopped connecting. Always OTA the artifact produced by the CLI compile above.
 - **OTA upload** (Basic Auth `admin:<configPassword>`, filename must contain `Pylontech` and end in `.bin`):
   ```
   curl -u admin:<pass> -F "firmware=@<fresh .ino.bin>;filename=PylontechMonitoring.ino.bin" \
