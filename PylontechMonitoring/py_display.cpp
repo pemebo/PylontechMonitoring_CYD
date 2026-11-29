@@ -266,6 +266,13 @@ void PyDisplay::begin() {
     // digitalWrite; re-arming it as a LEDC channel lets us dim the backlight.
     backlightInit();
 
+    // Touch events are produced by the touch task (Core 1) and consumed by
+    // Task 2. Created here, before that task exists, so the producer never
+    // sees a null queue.
+    touchQueue = xQueueCreate(4, sizeof(TouchEvent));
+    if (touchQueue == NULL)
+        Serial.println("[TOUCH] WARNING: touch queue could not be created");
+
     initTouch();
     // Ignore touch for the first 1.5s after boot: the XPT2046 bus emits
     // transient IRQ edges during init that would otherwise register phantom
@@ -628,8 +635,24 @@ void PyDisplay::setScreenOn(bool on) {
     screenOn = on;
     // Any turn-on restarts the auto-off inactivity window so a freshly woken
     // (or just-scheduled) screen does not time out immediately.
-    if (on) lastTouchTime = millis();
+    if (on) {
+        lastTouchTime = millis();
+        // Data-driven repaints are skipped while the backlight is off (see
+        // loop()), so the panel would still show pre-wake values. Mark the
+        // visible screen dirty so the next loop() pass repaints it at once.
+        forceDataRedraw();
+    }
     writeBacklight();
+}
+
+// Make the next loop() pass repaint the visible screen without waiting for the
+// refreshMs throttle (now - 0 is always >= refreshMs). All three flags are set
+// because only the one belonging to the visible screen is consumed.
+void PyDisplay::forceDataRedraw() {
+    lastDataRedraw = 0;
+    needsRedraw   = true;
+    modulesDirty  = true;
+    cellsDirty    = true;
 }
 
 void PyDisplay::setTouchEnabled(bool enabled) {
@@ -1664,6 +1687,14 @@ void PyDisplay::handleTap(int16_t x, int16_t y) {
     }
 }
 
+// Runs in the dedicated touch task (Core 1): detect the press edge and read the
+// raw XPT2046 coordinate. It must NOT draw or dispatch navigation — the TFT is
+// owned by Task 2, which consumes these events in processTouchEvents().
+// Detection used to run at the tail of Task 2's loop body, behind
+// server.handleClient() (up to HTTP_MAX_DATA_WAIT with a stalled AP client) and
+// the WiFi manager's blocking radio calls, on the core where the WiFi stack can
+// starve a priority-1 task. A tap that started and ended inside one of those
+// stalls was never seen, so the auto power-off could not be woken.
 void PyDisplay::pollTouch() {
     // Master switch: when the screen is disabled the touch is completely dead —
     // not even a tap can wake it. This runs BEFORE the wake-from-off logic.
@@ -1672,7 +1703,9 @@ void PyDisplay::pollTouch() {
     // regardless of the "Touch" setting. The setting only applies while ON.
     if (!touchEnabled && screenOn) return;
     unsigned long now = millis();
-    if (now - lastTouchPoll < 30) return;
+    // 20 ms gate against the 25 ms task period: a 30 ms gate here would skip
+    // every other poll and double the worst-case tap latency.
+    if (now - lastTouchPoll < 20) return;
     lastTouchPoll = now;
     if (now < touchReadyAt) return;
 
@@ -1690,29 +1723,70 @@ void PyDisplay::pollTouch() {
         delay(5);
         if (xptPressed()) {
             lastTouchTime = millis();
-            // Screen OFF: a tap only wakes it (backlight on). The tap is NOT
-            // dispatched as navigation — the user cannot know what they pressed
-            // while the screen was dark, and the current view is kept intact.
-            if (!screenOn) {
-                setScreenOn(true);
-                touchPressed = pressed;
-                return;
-            }
-            uint16_t rxAve = 0, ryAve = 0;
-            readTouchMedian(rxAve, ryAve);
-            uint16_t cx = rxAve, cy = ryAve;
-            convertTouch(cx, cy);
-            Log(LOG_INFO, "TOUCH raw=(" + String(rxAve) + "," + String(ryAve) +
-                ") cal=(" + String(cx) + "," + String(cy) + ")");
-            if (cx < tft.width() && cy < tft.height()) {
-                handleTap(cx, cy);
+            // Hand the raw coordinate over and let Task 2 decide: it wakes the
+            // panel (and drops the tap) or dispatches it as navigation. Keeping
+            // that decision in one place is what makes the wake immune to a
+            // missed edge — any press that reaches this point is a wake request,
+            // and Task 2 derives the wake from the backlight state it snapshots
+            // when it drains, so a full or missing queue cannot lose it.
+            if (touchQueue) {
+                TouchEvent ev;
+                readTouchMedian(ev.rx, ev.ry);
+                xQueueSend(touchQueue, &ev, 0);   // full queue = tap dropped
             }
         }
     }
     touchPressed = pressed;
     // A held touch also counts as activity so the screen stays alive while the
-    // user keeps pressing (poll runs every 30 ms here).
+    // user keeps pressing.
     if (pressed) lastTouchTime = millis();
+}
+
+// Runs in Task 2: turns queued presses into a wake or a navigation tap. All TFT
+// writes stay here, so the panel is only ever driven from one task.
+void PyDisplay::processTouchEvents() {
+    if (!screenEnabled) {
+        // Master switch off: nothing may be dispatched. The producer is inert
+        // too; draining keeps a stale event from firing after a re-enable.
+        TouchEvent stale;
+        while (touchQueue && xQueueReceive(touchQueue, &stale, 0) == pdTRUE) {}
+        return;
+    }
+
+    // Snapshot the backlight state ONCE for the whole batch. Every press in a
+    // batch that arrived while the panel was dark was made on a dark screen, so
+    // none of them may navigate. Re-reading screenOn per event would let the
+    // second and later queued presses fall through to handleTap() after the
+    // first one turned the backlight on — the user cannot see what they are
+    // pressing while the panel is dark.
+    bool wasOn = screenOn;
+    bool drained = false;
+
+    TouchEvent ev;
+    while (touchQueue && xQueueReceive(touchQueue, &ev, 0) == pdTRUE) {
+        drained = true;
+        // Dark batch: wake only, drop the coordinate.
+        if (!wasOn) continue;
+        uint16_t cx = ev.rx, cy = ev.ry;
+        convertTouch(cx, cy);
+        Log(LOG_INFO, "TOUCH raw=(" + String(ev.rx) + "," + String(ev.ry) +
+            ") cal=(" + String(cx) + "," + String(cy) + ")");
+        if (cx < tft.width() && cy < tft.height()) {
+            handleTap(cx, cy);
+        }
+    }
+
+    // A drained event is a wake request: the producer may have queued it while
+    // the backlight was off, and the coordinate is dropped because the user
+    // cannot see what they are pressing in the dark. Waking on an EMPTY drain
+    // would be wrong: the auto power-off turns the panel off and Task 2 loops
+    // again ~1 ms later, so the screen could never stay dark (observed on
+    // device: the backlight went off at 31 s and was back on 1 ms later, every
+    // 30 s, with the touch queue empty).
+    if (!wasOn && drained) {
+        Log(LOG_INFO, "TOUCH wake (panel was off)");
+        setScreenOn(true);
+    }
 }
 
 void PyDisplay::loop() {
@@ -1784,6 +1858,13 @@ void PyDisplay::loop() {
             }
         }
     }
+
+    // Data-driven repaints are skipped while the backlight is off: they only
+    // burn blocking SPI time on a panel nobody can see, in the same loop that
+    // serves the webserver and the WiFi manager. The power timer, auto-off and
+    // day-rollover logic above still run, and setScreenOn(true) marks the
+    // visible screen dirty so the first pass after a wake repaints it.
+    if (!screenOn) return;
 
     if (screen == DisplayScreen::MAIN) {
         if (needsRedraw && (refreshMs == 0 || now - lastDataRedraw >= refreshMs)) {

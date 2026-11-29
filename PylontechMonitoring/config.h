@@ -365,7 +365,7 @@ public:
 
     ScreenConfig screen;
 
-    String firmwareVersion = "0.95";
+    String firmwareVersion = "0.96";
     String currentTime     = "";
     String lastPwrUpdate   = "";
     uint16_t detectedModules = 0;

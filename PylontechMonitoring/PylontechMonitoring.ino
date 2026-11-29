@@ -217,6 +217,11 @@ static void noncriticalTaskLoop() {
     for (;;) {
         unsigned long now = millis();
 
+        // 0) Touch events (wake + tap dispatch). Runs first so the blocking
+        // webserver/WiFi work later in this iteration cannot delay the wake of
+        // an auto power-off'd screen. Detection itself runs in touchTask.
+        display.processTouchEvents();
+
         // 1) Scheduler
         if (now - lastSched >= 20) {
             lastSched = now;
@@ -369,8 +374,6 @@ static void noncriticalTaskLoop() {
             apIp
         );
 
-        display.pollTouch();
-
         // Update display only every 500 ms
         static unsigned long lastDisplay = 0;
         if (now - lastDisplay >= 500) {
@@ -423,6 +426,25 @@ void noncriticalTask(void* parameter) {
     }
 }
 
+
+// =========================
+//  Touch Task (Core 1)
+// =========================
+// Touch detection used to run at the tail of Task 2's loop body: behind
+// server.handleClient() (up to HTTP_MAX_DATA_WAIT with a stalled client, which
+// is exactly the AP-mode situation) and the WiFi manager's blocking radio calls
+// (softAP/mode/begin), on Core 0 where the WiFi stack runs at priority 18-23 and
+// can starve a priority-1 task. A tap that started and ended inside one of those
+// stalls was never observed, so an auto power-off'd screen could not be woken.
+// This task does ONLY the GPIO detection and the raw XPT2046 read (that bus is
+// separate from the display SPI); every TFT write stays in Task 2, which
+// consumes the events through PyDisplay::processTouchEvents().
+static void touchTask(void* parameter) {
+    for (;;) {
+        display.pollTouch();
+        vTaskDelay(25 / portTICK_PERIOD_MS);
+    }
+}
 
 // =========================
 //  Setup
@@ -528,6 +550,24 @@ void setup() {
         NULL,
         0           // Core 0
     );
+
+    // Start the touch task on Core 1, where the WiFi stack does not run, so its
+    // 25 ms poll survives a WiFi outage (see touchTask). Priority 1 keeps the
+    // realtime UART task (priority 2) above it.
+    if (xTaskCreatePinnedToCore(
+            touchTask,
+            "Touch Task",
+            3072,
+            NULL,
+            1,
+            NULL,
+            1           // Core 1
+        ) != pdPASS) {
+        // All touch detection lives in this task, so a failed creation would
+        // leave the device with no touch input at all — and no way to wake an
+        // auto power-off'd screen. Make that failure visible instead of silent.
+        Log(LOG_ERROR, "Touch task creation failed - touch input unavailable");
+    }
 
     Log(LOG_INFO, "Setup complete");
 }

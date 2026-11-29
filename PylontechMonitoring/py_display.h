@@ -1,6 +1,8 @@
 #pragma once
 #include <Arduino.h>
 #include <vector>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 #include <TFT_eSPI.h>
 #include "config.h"
 
@@ -31,6 +33,7 @@ public:
     void updateWifi(bool connected, const String &ip, int rssi, bool apMode, const String &apIp);
 
     void pollTouch();
+    void processTouchEvents();
     void setBrightness(uint8_t percent);
     void setScreenOn(bool on);
     void setTouchEnabled(bool enabled);
@@ -48,6 +51,10 @@ private:
     void drawMainButton();
     bool batteryConnected(unsigned long now);
     void writeBacklight();
+    // Force an immediate data repaint of the visible screen on the next
+    // loop() pass (used when the backlight comes back on: data-driven
+    // repaints are skipped while the screen is dark).
+    void forceDataRedraw();
 
     // Translate a user-facing literal: returns the Spanish string (encoded to
     // CP437 for the GLCD font) when Spanish is active, otherwise English.
@@ -92,15 +99,23 @@ private:
     String wifiSSID = "";   // currently joined SSID (empty when AP/offline)
 
     String lastTimeStr = "";
-    unsigned long lastTouchPoll = 0;
+    unsigned long lastTouchPoll = 0;   // touch task only
     unsigned long touchReadyAt = 0;
+
+    // Touch input is produced by a dedicated task (Core 1) and consumed by
+    // Task 2, so every TFT write stays on one task. Only raw XPT2046
+    // coordinates cross the task boundary; the calibration math and
+    // handleTap() (which draws) run in Task 2.
+    struct TouchEvent { uint16_t rx; uint16_t ry; };
+    QueueHandle_t touchQueue = nullptr;
 
     // Screen state (runtime). screenOn = backlight on/off (auto-off / power timer);
     // screenEnabled = master switch from config: when false the display neither
     // draws nor accepts touch (not even wake), and the screen starts OFF at boot.
-    bool screenEnabled = true;
-    bool screenOn = true;
-    bool touchEnabled = true;
+    // The touch task reads them, hence volatile.
+    volatile bool screenEnabled = true;
+    volatile bool screenOn = true;
+    volatile bool touchEnabled = true;
     uint8_t brightnessPct = 60;
     bool spanish = false;   // true = draw user-facing text in Spanish
     bool scheduled = false;
@@ -130,7 +145,7 @@ private:
     // resets lastTouchTime and wakes the screen when it is off.
     bool autoOff = false;
     uint16_t autoOffSec = 30;
-    unsigned long lastTouchTime = 0;
+    volatile unsigned long lastTouchTime = 0;
 
     // Cell detail screen. The cell payload lives in the shared per-module
     // cellStore (py_cellstore.h); only the currently shown module is tracked here.
