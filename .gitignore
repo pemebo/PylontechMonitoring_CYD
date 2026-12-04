@@ -1,0 +1,15 @@
+# Local AI runtime state
+.atl/
+
+# Arduino IDE libraries installed outside the sketch
+/libraries/
+
+# Manufacturer-provided examples and supporting diagnostics
+/Touch_Test/
+/test_display/
+/tests/
+
+# Generated diagnostics and local session artifacts
+Touch_Test/build/
+Touch_Test/.vscode/*.log
+session-ses_*.md
