@@ -13,6 +13,8 @@ inline void registerHealthAPI() {
     // ---------------------------------------------------------
     // Public read-only view (auth only required for Write actions below)
     apiGet("/api/health", []() {
+        if (config.remote.clientMode)
+            return apiError(409, F("Health view is disabled in client mode"));
 
         DynamicJsonDocument doc(12288);
 
@@ -91,6 +93,8 @@ inline void registerHealthAPI() {
     // POST /api/health  (update thresholds)
     // ---------------------------------------------------------
     apiPostAuth("/api/health", []() {
+        if (config.remote.clientMode)
+            return apiError(409, F("Health view is disabled in client mode"));
 
         if (!server.hasArg("plain"))
             return apiError(400, F("Missing body"));
@@ -111,6 +115,9 @@ inline void registerHealthAPI() {
     // GET /api/health/reset
     // ---------------------------------------------------------
     apiGetAuth("/api/health/reset", []() {
+        if (config.remote.clientMode)
+            return apiError(409, F("Health view is disabled in client mode"));
+
         config.wipeHealthHistory();
         health.modAlarmState.clear();
         health.modThreshState.clear();

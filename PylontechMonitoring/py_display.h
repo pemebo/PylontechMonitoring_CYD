@@ -29,6 +29,8 @@ public:
     void updateModules(const std::vector<DisplayModule> &mods);
     void updateCells(int moduleIndex);
     void setEventCount(int n);
+    void updateRemote(bool serverMode, bool clientMode, bool connected);
+    void remoteLinkLost();
 
     void updateWifi(bool connected, const String &ip, int rssi, bool apMode, const String &apIp);
 
@@ -43,6 +45,28 @@ public:
 
     bool readTouchMedian(uint16_t &rx, uint16_t &ry);
     void convertTouch(uint16_t &cx, uint16_t &cy);
+
+    // Read-only view of exactly what the panel renders as its battery values,
+    // exposed through the authenticated /api/screen "view" object. It tells a
+    // data source that never reached the display apart from one that reached it
+    // and had it cleared again. Call from Task 2 only (same task that draws).
+    bool viewHasData() const { return lastHasData; }
+    bool viewIsConnected() { return batteryConnected(millis()); }
+    unsigned long viewDataAgeMs() const { return millis() - lastDataTime; }
+    int viewVolt_mV() const { return volt; }
+    int viewCurr_mA() const { return curr; }
+    int viewSoc() const { return soc; }
+    long viewPowerW() const { return powerW; }
+    const String &viewStackStatus() const { return stackStatus; }
+    size_t viewModuleCount() const { return modules.size(); }
+    bool viewNeedsRedraw() const { return needsRedraw; }
+
+    // CELLS detail view state, read by the remote poller (Task 2) to decide
+    // whether the server must be asked for one module's cell payload.
+    bool cellsViewActive() const {
+        return screenEnabled && screenOn && screen == DisplayScreen::CELLS;
+    }
+    int cellsViewModule() const { return cellsModuleIndex; }
 
 private:
     void drawStaticUI();
@@ -90,6 +114,12 @@ private:
 
     // Health event-history count shown on the main screen (0 = row hidden).
     int eventCount = 0;
+
+    // Remote-monitoring state shown on the STATUS screen. Updated only from
+    // Task 2 by the remote poller or the authenticated settings handler.
+    bool remoteServerMode = false;
+    bool remoteClientMode = false;
+    bool remoteConnected = false;
 
     bool wifiConnected = false;
     String wifiIP = "";

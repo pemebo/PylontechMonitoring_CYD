@@ -35,6 +35,7 @@
 #include "py_log.h"
 #include "py_mqtt.h"
 #include "py_display.h"
+#include "py_remote.h"
 #include "py_sdcard.h"
 #include "esp_debug_helpers.h"
 
@@ -117,6 +118,14 @@ void realtimeTask(void* parameter) {
     String cmd;
 
     for (;;) {
+
+        // 0) Client mode: the local battery UART is disabled, so Task 1 only
+        // sleeps. Without this gate it would keep calling py_uart.begin() and
+        // wakeUpConsole() (~11 s each) forever for a battery that is not there.
+        if (config.remote.clientMode) {
+            vTaskDelay(1000 / portTICK_PERIOD_MS);
+            continue;
+        }
 
         // 1) UART must be ready
         if (!py_uart.isReady()) {
@@ -268,6 +277,13 @@ static void noncriticalTaskLoop() {
             WiFiManagerModule::loop();
             SystemManager::loop();
         }
+
+        // Remote monitoring polling/state stays in Task 2 so every display and
+        // shared cell-store write remains on the same task as the rest of the
+        // UI. loop() is called unconditionally: it no-ops (beyond the cheap,
+        // change-detected STATUS role refresh) unless client mode is active,
+        // so server devices also show their role on the STATUS screen.
+        remoteMonitor.loop();
 
         // 6) RAM Debug
         if (config.logDebug) {
@@ -476,12 +492,21 @@ void setup() {
     }
 
     // UART + Scheduler
-    py_uart.begin(BAT_RX_PIN, BAT_TX_PIN);      // RX=22, TX=27 (CN1)
+    // Client mode is a battery-less remote display: it never opens the battery
+    // UART (no wake sequence, no baud switch, no commands). Only the scheduler
+    // state is initialized so the rest of the code keeps working unchanged.
+    if (!config.remote.clientMode) {
+        py_uart.begin(BAT_RX_PIN, BAT_TX_PIN);  // RX=22, TX=27 (CN1)
+    } else {
+        Log(LOG_INFO, "Client mode: local battery UART disabled");
+    }
     py_scheduler.begin(&py_uart);
 
     // Initial command
-    py_scheduler.enqueue("pwr");
-    Log(LOG_INFO, "Scheduler: initial CMD_PWR enqueued");
+    if (!config.remote.clientMode) {
+        py_scheduler.enqueue("pwr");
+        Log(LOG_INFO, "Scheduler: initial CMD_PWR enqueued");
+    }
 
     // System Manager
     SystemManager::begin();

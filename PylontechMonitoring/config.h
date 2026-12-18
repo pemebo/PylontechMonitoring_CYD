@@ -40,6 +40,16 @@ struct ScreenConfig {
 };
 
 // ---------------------------------------------------------
+// Remote monitoring configuration
+// ---------------------------------------------------------
+struct RemoteConfig {
+    bool serverMode = false;
+    bool clientMode = false;
+    String serverIp = "";
+    uint16_t intervalSec = 10;
+};
+
+// ---------------------------------------------------------
 // Battery configuration
 // ---------------------------------------------------------
 struct BatteryConfig {
@@ -364,6 +374,7 @@ public:
     BatteryConfig battery;
 
     ScreenConfig screen;
+    RemoteConfig remote;
 
     String firmwareVersion = "0.96";
     String currentTime     = "";
@@ -412,6 +423,9 @@ public:
 
     void loadScreenConfig();
     void saveScreenConfig();
+
+    void loadRemoteConfig();
+    void saveRemoteConfig();
 
     void loadSdCardConfig();
     void saveSdCardConfig();

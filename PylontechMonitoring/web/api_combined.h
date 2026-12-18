@@ -11,6 +11,7 @@
 #include "../py_log.h"
 #include "../py_systemmanager.h"
 #include "../py_sdcard.h"
+#include "../py_remote.h"
 #include "../config.h"
 #include "filemanager.h"
 
@@ -19,6 +20,7 @@ extern PyMqtt py_mqtt;
 extern BatteryStack lastParsedStack;
 extern HealthStatus health;
 extern PySdCard sdCard;
+extern RemoteMonitor remoteMonitor;
 
 // Helper function for chunked JSON
 static inline void sendChunk(const String &s) {
@@ -137,12 +139,27 @@ inline void registerCombinedAPI() {
         sendChunk("\"ssid\":\"" + WiFi.SSID() + "\",");
         sendChunk("\"ip\":\"" + WiFi.localIP().toString() + "\",");
         sendChunk("\"rssi\":" + String(WiFi.RSSI()));
+        sendChunk(",\"remote\":{");
+
+        // Remote monitoring backend state. The client-side dashboard maps this
+        // machine-readable payload to the localized "Monitorización remota" row.
+        const bool remoteConnected = config.remote.clientMode &&
+                                     remoteMonitor.clientConnected();
+        sendChunk("\"mode\":\"" + String(
+            config.remote.serverMode ? "server" :
+            (config.remote.clientMode ? "client" : "off")) + "\",");
+        sendChunk("\"connected\":" + String(remoteConnected ? "true" : "false") + ",");
+        // Close the remote object here: the next chunk closes the enclosing
+        // wifi object, so every top-level section stays at root level.
+        sendChunk("\"serverIp\":\"" + config.remote.serverIp + "\"}");
         sendChunk(F("},"));
 
         // MQTT
         sendChunk(F("\"mqtt\":{"));
+        const bool mqttEffectiveEnabled =
+            config.mqtt.enabled && !config.remote.clientMode;
         sendChunk("\"connected\":" + String(py_mqtt.isConnected() ? "true" : "false") + ",");
-        sendChunk("\"enabled\":" + String(config.mqtt.enabled ? "true" : "false") + ",");
+        sendChunk("\"enabled\":" + String(mqttEffectiveEnabled ? "true" : "false") + ",");
         sendChunk("\"server\":\"" + config.mqtt.server + "\",");
         sendChunk("\"port\":" + String(config.mqtt.port) + ",");
         sendChunk("\"last_contact\":\"" + config.lastMqttContact + "\"");
@@ -238,15 +255,18 @@ inline void registerCombinedAPI() {
     // other path lists SPIFFS. Kept here in the registered route rather than in
     // a separate, never-registered API module.
     apiGetAuth("/fm/list", []() {
-        server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-        server.send(200, F("application/json"), "");
-
         String path = server.hasArg("path") ? server.arg("path") : "/";
 
         if (path.length() == 0) path = "/";
         if (path != "/" && !path.startsWith("/")) path = "/" + path;
 
         bool onSd = (path == "/sd" || path.startsWith("/sd/"));
+        if (config.remote.clientMode && onSd)
+            return apiError(409, F("SD card functionality is disabled in client mode"));
+
+        server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+        server.send(200, F("application/json"), "");
+
         String sdPath = (path == "/sd" || path == "/sd/") ? "/" : path.substring(3);
 
         if (onSd && !sdCard.isReady()) {
@@ -324,6 +344,9 @@ inline void registerCombinedAPI() {
             }
         }
 
+        if (config.remote.clientMode && t.onSd)
+            return apiError(409, F("SD card functionality is disabled in client mode"));
+
         if (t.onSd && !sdCard.isReady())
             return apiError(503, F("SD card not available"));
 
@@ -375,6 +398,9 @@ inline void registerCombinedAPI() {
             }
         }
 
+        if (config.remote.clientMode && t.onSd)
+            return apiError(409, F("SD card functionality is disabled in client mode"));
+
         if (t.onSd && !sdCard.isReady())
             return apiError(503, F("SD card not available"));
 
@@ -408,6 +434,9 @@ inline void registerCombinedAPI() {
 
         bool   onSd = fmOnSdPath(path);
         String dir  = onSd ? fmStripSd(path) : path;
+
+        if (config.remote.clientMode && onSd)
+            return apiError(409, F("SD card functionality is disabled in client mode"));
 
         if (onSd && !sdCard.isReady())
             return apiError(503, F("SD card not available"));
@@ -459,6 +488,7 @@ inline void registerCombinedAPI() {
             if (!authOk()) return apiError(401, F("Unauthorized"));
             if (fmUploadStatus != 200) {
                 const char *msg = (fmUploadStatus == 400) ? "Invalid path"
+                                : (fmUploadStatus == 409) ? "SD card functionality is disabled in client mode"
                                 : (fmUploadStatus == 503) ? "SD card not available"
                                                           : "Write failed";
                 return apiError(fmUploadStatus, msg);
@@ -478,6 +508,11 @@ inline void registerCombinedAPI() {
                 String dir = server.hasArg("path") ? server.arg("path") : "";
                 FmTarget t;
                 if (!resolveFmTarget(u.filename, dir, t)) { fmUploadStatus = 400; return; }
+                if (config.remote.clientMode && t.onSd) {
+                    if (f) f.close();
+                    fmUploadStatus = 409;
+                    return;
+                }
                 if (t.onSd) {
                     if (!sdCard.isReady()) { fmUploadStatus = 503; return; }
                     f = SD.open(t.path.c_str(), FILE_WRITE);

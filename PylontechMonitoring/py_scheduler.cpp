@@ -65,6 +65,13 @@ void PyScheduler::begin(PyUart* u) {
 void PyScheduler::enqueue(const String& cmd) {
     if (isBlankCommand(cmd)) return;
 
+    // Client mode (remote display) has no battery attached: drop every command
+    // so nothing can reach the UART (console, CELLS tap, statistics, SD export).
+    if (config.remote.clientMode) {
+        Log(LOG_WARN, "Scheduler: command ignored in client mode → " + cmd);
+        return;
+    }
+
     Log(LOG_DEBUG, "Scheduler: enqueue → " + cmd);
 
     QueuedCommand entry;
@@ -79,6 +86,13 @@ void PyScheduler::enqueue(const String& cmd) {
 
 bool PyScheduler::tryEnqueueBatBatch(const std::vector<String>& commands) {
     if (commands.empty()) return false;
+
+    // Client mode has no battery: refuse the batch instead of queueing commands
+    // that Task 1 will never execute.
+    if (config.remote.clientMode) {
+        Log(LOG_WARN, "Scheduler: BAT batch refused in client mode");
+        return false;
+    }
 
     lockQueue();
     if (batCommandsPending > 0) {
@@ -158,6 +172,14 @@ void PyScheduler::markCommandFinished() {
 
 void PyScheduler::loop() {
     unsigned long now = millis();
+
+    // ---------------------------------------------------------
+    // CLIENT MODE → no local battery
+    // ---------------------------------------------------------
+    // A client-mode device is a battery-less remote display: its data comes
+    // from the remote server over HTTP, so the cyclic/initial sequences below
+    // must never enqueue a battery command over the UART.
+    if (config.remote.clientMode) return;
 
     // ---------------------------------------------------------
     // UNKNOWN MODE → scheduler paused + logging every 30s

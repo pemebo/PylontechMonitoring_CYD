@@ -13,14 +13,18 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
 - **Partition scheme**: `partitions/pylontech_ota_spiffs.csv` (dual OTA + 512KB SPIFFS)
 - **Flash over WiFi** (OTA) is supported — no USB cable needed after initial flash
 
-### Arduino CLI compile + OTA (verified 2026-09-23)
-- **compile** (writes to the CLI cache, NOT to the sketch's `build/` folder):
+### Arduino CLI compile + OTA (verified 2026-12-13 on this host with core 3.3.11)
+- **Toolchain on this host**: `arduino-cli` 1.6.0 in `~/.local/bin` (in PATH via `~/.bashrc`), platform `esp32:esp32@3.3.11` (`~/.arduino15`). Core 4.x breaks the vendored TFT_eSPI (`HSPI_HOST` removed from the SPI HAL). Core 2.0.17 is no longer installed; `arduino-cli core list` must show 3.3.11.
+- **compile** (run from the repo root; writes to the CLI cache, NOT to the sketch's `build/` folder):
   ```
-  arduino-cli compile --fqbn esp32:esp32:esp32 \
+  arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app \
     --libraries PylontechMonitoring/libraries \
-    --build-property build.partitions=PylontechMonitoring/partitions/pylontech_ota_spiffs.csv \
     PylontechMonitoring
   ```
+  - `PartitionScheme=huge_app` only raises the **compile-time check** to 3 MB. The real flashed table comes from the sketch-root `partitions.csv` (prebuild hook), verified in `partitions.bin`: app0 `0x10000/0x1B0000`, app1 `0x1C0000/0x1B0000`, spiffs `0x370000/0x90000`. With the plain `esp32:esp32:esp32` FQBN the boards.txt default check ("Maximum is 1310720") fails with `text section exceeds available space in board` even though the image fits the real 1,769,472-byte app0 partition. `--build-property build.partitions=<csv path>` is **ignored** on core 3.x; do not pass it.
+  - **Never override `build.extra_flags`.** `--build-property build.extra_flags=...` **replaces** the core flag set instead of extending it: it drops `-DARDUINO_*`, `-DESP32`, `-DCORE_DEBUG_LEVEL`, `-DARDUINO_RUNNING_CORE`, `-DARDUINO_USB_CDC_ON_BOOT=0`, inflates the image by ~43 KB for identical sources (1 438 736 B vs 1 481 680 B) and makes the panel come up as a **uniform white screen with no text**, surviving cold boot and every runtime re-init (root-caused 2026-12-13). The `-I$(pwd)/PylontechMonitoring` include it used to carry is unnecessary: the sketch folder is already in the include path and `TFT_eSPI.cpp` compiles from `<build>/sketch` (verified with `compile_commands.json` + `-dM` preflight: `TFT_INVERSION_ON`, `USE_HSPI_PORT`, `LOAD_FONT2` and the CYD pins all resolve correctly with the plain recipe).
+  - Reference image sizes with this recipe at core 3.3.11: current tree 1 453 952 B; the v0.96 release asset (`PylontechMonitoring-v0.96.bin`) is 1 427 936 B and was also built with 3.3.11.
+  - **`vTaskGetRunTimeStats` is NOT in the prebuilt `libfreertos.a`** of the official cores (verified 2.0.17 and 3.0.7, all 112 SDK archives), despite `configGENERATE_RUN_TIME_STATS=1` in the SDK header. `py_systemmanager.cpp` therefore carries a clearly-marked disable: `parseRunTimeStats()` reports -1 (unknown) and the high-frequency esp_timer is not created. Re-enable the commented call when building with a core that ships the symbol.
   The fresh app image lands in `~/.cache/arduino/sketches/<hash>/PylontechMonitoring.ino.bin` (`<hash>` = CID of the sketch sources; `ls -dt ~/.cache/arduino/sketches/*/` shows the newest). Verify it's the right build by **mtime**, not by content: `stat -c '%y %n' ~/.cache/arduino/sketches/*/PylontechMonitoring.ino.bin` must be newer than the moment you started the compile. Do NOT use `strings <bin> | grep -c <token>` to prove a build unless `<token>` is a real string literal in the firmware: short tokens that exist only as numeric constants or in comments are folded/absent, so the check returns 0 for a perfectly correct build. To prove a specific code change is inside the image, grep for a string literal you just added or changed, e.g. `strings <bin> | grep -c 'Module data, Cells data'`.
 - **DANGER**: `PylontechMonitoring/build/esp32.esp32.esp32/PylontechMonitoring.ino.bin` is an **old Arduino-IDE artifact** — never flash it via OTA. Doing so on 2026-09-23 downgraded the device to a pre-pin-fix build (TX=22/RX=35, German logs) and the battery stopped connecting. Always OTA the artifact produced by the CLI compile above.
 - **OTA upload** (Basic Auth `admin:<configPassword>`, filename must contain `Pylontech` and end in `.bin`):
@@ -47,6 +51,7 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
 - All config stored in ESP32 NVS, **not in files**:
   - `config` namespace: WiFi, MQTT, NTP, device settings
   - `battery_pwr` / `battery_bat` / `battery_stat` namespaces: intervals, enabled flags, field configs (chunked JSON)
+  - `remote` namespace: `RemoteConfig` — server/client modes, remote server IP, poll interval (defaults off/off/empty/10 s)
 - Field configs use pipe-delimited packed format: `name|display|factor|unit|mqtt|send`
 - **`config.load()`** (called in setup) reads all namespaces and applies factory defaults if empty
 - No static config file — everything is web UI or code
@@ -75,7 +80,7 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
 - **STAT** — Statistics: module health info
 - Battery modes: **STACK** (daisy-chain) or **HUB** (with hub/Masterhub addressing)
 - Cell diff warnings: 100mV (warn), 150mV (error) — configurable
-- **Stack SOC policy (`computeStackSoc` in `py_parser_pwr.cpp`)**: average of per-module SOCs while the stack status is `Charging` (`all modules "Charge"`), otherwise the **minimum** module SOC (safe/conservative).
+- **Stack SOC policy (`computeStackSoc` in `py_parser_pwr.cpp`)**: rounded mean of per-module SOCs for every stack status.
 
 ## MQTT
 - Home Assistant autodiscovery supported
@@ -83,6 +88,17 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
 - Cell topics: `{prefix}/{cellPrefix}{cellIndex}/...`
 - Modes: `active` (publish on change) or `passive`
 - MQTT messages flow via FreeRTOS queue from Task 1 → Task 2
+
+## Remote monitoring (server/client)
+- **Goal**: a battery-connected ESP32 can serve its parsed battery snapshot over WiFi while a battery-less CYD polls it and renders it on the TFT.
+- **Config**: `RemoteConfig` (`config.remote`, NVS namespace `remote`, keys `server`/`client`/`ip`/`interval`). Defaults: both modes off, empty IP, 10 s. Server and client modes are mutually exclusive.
+- **Server mode**: keeps ALL existing functionality and additionally serves `GET /api/remote/data` — a public (unauthenticated) JSON snapshot (stack values, modules, health/events) that several clients can read at once. Each module carries its cell min/max/delta (`cellMin_mV`/`cellMax_mV`/`cellDiff_mV`, from PWR Vlow/Vhigh) for the MODULES view. `GET /api/remote/data?module=N` additionally returns that module's cell voltages (`cells`) and its cell summary (`stats`: last min/max/delta + today's extremes with cell numbers/times when BAT polling feeds them); without the query parameter no cell payload is sent.
+- **Client mode**: `RemoteMonitor` (Task 2, `py_remote.cpp`) polls `http://<serverIp>/api/remote/data` every `intervalSec` seconds with a 2 s connect / 3 s read deadline and applies the snapshot while the display is on. While the CELLS view for module N is visible, the same poll requests `?module=N` (immediately when the user taps a module or the screen wakes) so the CELLS grid and its V max/min/delta and today's extremes come from the server; on every other screen no cell payload is requested. While the panel is off (power schedule, auto power-off, master switch off), it sends no HTTP request and only performs a TCP connectivity probe at `intervalSec`; a wake (`setScreenOn(true)`) resumes an immediate full poll and repaint. `remoteMonitor.loop()` runs unconditionally so a server device still refreshes its role.
+- **Link loss**: if the server cannot be reached, the TFT renders exactly as with no battery (`remoteLinkLost()` clears modules, remote cell-store entries and the event count; day stats are kept as history).
+- **TFT**: STATUS row 17 shows the role — server `Servidor`, client `Conectado`/`Desconectado` (EN `Server`/`Connected`/`Disconnected`), disabled `Deshabilitada`.
+- **Web**: Settings card "Monitorización remota" (EN "Remote monitoring") with server/client checkboxes, remote server IP (valid IPv4 required for client mode) and poll interval (>= 10 s); authenticated `GET/POST /api/remote`. The Dashboard WiFi card row reads `wifi.remote` (`mode` = server/client/off, `connected`, `serverIp`).
+- **Client-mode web/function gating**: the sidebar hides the MQTT section, Info's Modules/Health, Service's Data export/SD card/Console/Frame dump, and the Settings MQTT card via `data-client-hide` markers plus `refreshRemoteMode()` in `layout.html`; `loadPage()` refuses hidden views. Backend functionality behind those views is disabled while `clientMode` is active: MQTT connection/publishing/discovery and `/api/mqtt`; `/api/pwr/*`, `/api/bat/*`, `/api/stat/*`; `/api/modules`, `/api/cells` (+ load), `/api/statistics` (+ load); `/api/health` (+ reset/set); `/api/sdcard/*` config and exports (active export stops immediately); SD-volume `/fm/*` operations; console `/req` and `/api/lastframe`; `/api/framedump`. Hidden-view APIs answer HTTP 409. SPIFFS file-manager operations stay available. Stored MQTT settings are preserved: returning to server/off mode restores an enabled broker without reboot.
+- **Verify before deploy**: i18n has no runtime key-equality assertion, so EN/ES key-set equality must be checked offline (both dicts must define every referenced key).
 
 ## Boot Button (GPIO)
 - **1x short** → enable WiFi AP mode (temporary, 5 min; AP+STA, home WiFi stays connected)

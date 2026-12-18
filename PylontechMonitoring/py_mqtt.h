@@ -38,7 +38,7 @@ public:
 
     bool isDiscoveryActive() const { return discoveryActive; }
 
-    bool isConnected() { return mqttClient.connected(); }
+    bool isConnected() { return !config.remote.clientMode && mqttClient.connected(); }
     void publishDiscoveryStatModule(int moduleIndex);
     bool publishDirect(const String& topic, const String& payload);
 
