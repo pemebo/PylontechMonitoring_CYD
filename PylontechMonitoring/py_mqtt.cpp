@@ -73,7 +73,7 @@ bool PyMqtt::precisionDiffersFromDefault(const String& unit) {
 }
 
 bool PyMqtt::publishDirect(const String& topic, const String& payload) {
-    if (!enabled || !mqttClient.connected()) return false;
+    if (config.remote.clientMode || !enabled || !mqttClient.connected()) return false;
     return mqttClient.publish(topic.c_str(), payload.c_str());
 }
 
@@ -93,10 +93,16 @@ static void logWarn(const String& msg)  { Log(LOG_WARN,  msg); }
    Initializes MQTT client and marks discovery as required.
 --------------------------------------------------------------------------- */
 void PyMqtt::begin() {
-    enabled = config.mqtt.enabled;
+    // Client mode hides every MQTT view and disables the service even when the
+    // stored MQTT configuration is enabled; the stored flag is preserved so
+    // switching back to server/off re-enables it.
+    enabled = config.mqtt.enabled && !config.remote.clientMode;
 
     if (!enabled) {
-        logInfo("MQTT disabled in configuration");
+        if (mqttClient.connected()) mqttClient.disconnect();
+        logInfo(config.remote.clientMode
+                ? "MQTT disabled in client mode"
+                : "MQTT disabled in configuration");
         return;
     }
 
@@ -150,7 +156,7 @@ bool PyMqtt::connect() {
    Publishes raw messages from the queue. Used for low-level or custom topics.
 --------------------------------------------------------------------------- */
 bool PyMqtt::publishRaw(const String& topic, const String& payload) {
-    if (!enabled || !mqttClient.connected()) return false;
+    if (config.remote.clientMode || !enabled || !mqttClient.connected()) return false;
     return mqttClient.publish(topic.c_str(), payload.c_str());
 }
 
@@ -164,6 +170,22 @@ bool PyMqtt::publishRaw(const String& topic, const String& payload) {
    - Runs discovery state machine
 --------------------------------------------------------------------------- */
 void PyMqtt::loop() {
+    // Client mode disables the MQTT service immediately: drop any broker
+    // connection and return. On switching back to server/off, sync with the
+    // stored config flag so an enabled broker resumes without a reboot.
+    if (config.remote.clientMode) {
+        if (mqttClient.connected()) mqttClient.disconnect();
+        enabled = false;
+        return;
+    }
+
+    if (!enabled && config.mqtt.enabled) {
+        begin();
+    } else if (enabled && !config.mqtt.enabled) {
+        begin();
+        return;
+    }
+
     if (!enabled) return;
 
     // Double-buffer

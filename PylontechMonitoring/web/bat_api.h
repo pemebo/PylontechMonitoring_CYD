@@ -33,11 +33,15 @@ static void handleApiBatSet();
 static void registerBatAPI() {
     server.on("/api/bat/cells", HTTP_GET, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Cells configuration is disabled in client mode"));
         handleApiBatCells();
     });
 
     server.on("/api/bat/set", HTTP_POST, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Cells configuration is disabled in client mode"));
         handleApiBatSet();
     });
 }

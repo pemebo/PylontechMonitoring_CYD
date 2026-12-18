@@ -86,6 +86,9 @@ static void apiWifiSetEnabled() {
 // MQTT API
 // ---------------------------------------------------------
 static void apiMqttGet() {
+    if (config.remote.clientMode)
+        return apiError(409, F("MQTT is disabled in client mode"));
+
     StaticJsonDocument<256> doc;
 
     doc["enabled"] = config.mqtt.enabled;
@@ -100,6 +103,9 @@ static void apiMqttGet() {
 }
 
 static void apiMqttPost() {
+    if (config.remote.clientMode)
+        return apiError(409, F("MQTT is disabled in client mode"));
+
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 

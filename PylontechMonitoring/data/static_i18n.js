@@ -38,6 +38,7 @@
             'layout.mqtt_disabled': 'Disabled',
             'layout.mqtt_active': 'Active',
             'layout.mqtt_disconnected': 'Disconnected',
+            'layout.client_mode_hidden': 'This view is hidden while the device works as a remote client.',
 
             // ---- Sidebar navigation --------------------------------------
             'nav.section_info': 'Info',
@@ -89,6 +90,13 @@
             'conn.port': 'Port:',
             'conn.user': 'User:',
             'conn.mqtt_topic_prefix': 'Topic Prefix:',
+
+            // ---- Settings page: Remote monitoring ------------------------
+            'conn.remote_title': 'Remote monitoring',
+            'conn.remote_server_mode': 'Server mode',
+            'conn.remote_client_mode': 'Client mode',
+            'conn.remote_server_ip': 'Remote server IP:',
+            'conn.remote_interval': 'Time between polls (s):',
 
             // ---- Settings page: NTP / Time -------------------------------
             'conn.ntp_time': 'NTP / Time',
@@ -143,11 +151,17 @@
             'conn.msg_time_format': 'Time must be in HH:MM format (00-23 / 00-59)',
             'conn.msg_days_range': 'Days must be between 1 and 365',
             'conn.msg_unsupported_language': 'Unsupported language',
+            'conn.msg_remote_saved': 'Remote saved',
+            'conn.msg_remote_mutex': 'Server and client mode are mutually exclusive',
+            'conn.msg_remote_ip': 'Invalid server IP',
+            'conn.msg_remote_interval': 'Interval must be at least 10 seconds',
 
             // ---- Settings page: local validation -------------------------
             'conn.err_password_charset': 'Max. 20 characters, only letters and numbers',
             'conn.err_time_format': 'Time must be in HH:MM format',
             'conn.err_days_range': 'Days must be between 1 and 365',
+            'conn.err_remote_ip': 'Invalid remote server IP format',
+            'conn.err_remote_interval': 'Time between polls must be at least 10 seconds',
 
             // ---- Dashboard page (pages_dashboard) ------------------------
             'dash.title': 'Dashboard',
@@ -177,6 +191,11 @@
             'dash.ip': 'IP:',
             'dash.rssi': 'RSSI:',
             'dash.quality': 'Quality:',
+            'dash.remote_monitoring': 'Remote monitoring:',
+            'dash.remote_server_active': 'Server active',
+            'dash.remote_connected': 'Connected to ',
+            'dash.remote_disconnected': 'Disconnected from server',
+            'dash.remote_disabled': 'Disabled',
             'dash.server': 'Server:',
             'dash.last_contact': 'Last contact:',
             'dash.core0': 'Core 0:',
@@ -531,6 +550,7 @@
             'layout.mqtt_disabled': 'Deshabilitado',
             'layout.mqtt_active': 'Activo',
             'layout.mqtt_disconnected': 'Desconectado',
+            'layout.client_mode_hidden': 'Esta vista está oculta mientras el dispositivo funciona como cliente remoto.',
 
             // ---- Sidebar navigation --------------------------------------
             'nav.section_info': 'Información',
@@ -582,6 +602,13 @@
             'conn.port': 'Puerto:',
             'conn.user': 'Usuario:',
             'conn.mqtt_topic_prefix': 'Prefijo de tema:',
+
+            // ---- Settings page: Remote monitoring ------------------------
+            'conn.remote_title': 'Monitorización remota',
+            'conn.remote_server_mode': 'Modo servidor',
+            'conn.remote_client_mode': 'Modo cliente',
+            'conn.remote_server_ip': 'IP del servidor remoto:',
+            'conn.remote_interval': 'Tiempo entre consultas (s):',
 
             // ---- Settings page: NTP / Time -------------------------------
             'conn.ntp_time': 'NTP / Hora',
@@ -636,11 +663,17 @@
             'conn.msg_time_format': 'La hora debe tener el formato HH:MM (00-23 / 00-59)',
             'conn.msg_days_range': 'Los días deben estar entre 1 y 365',
             'conn.msg_unsupported_language': 'Idioma no admitido',
+            'conn.msg_remote_saved': 'Monitorización remota guardada',
+            'conn.msg_remote_mutex': 'El modo servidor y el modo cliente son mutuamente excluyentes',
+            'conn.msg_remote_ip': 'IP del servidor no válida',
+            'conn.msg_remote_interval': 'El intervalo debe ser de al menos 10 segundos',
 
             // ---- Settings page: local validation -------------------------
             'conn.err_password_charset': 'Máximo 20 caracteres, solo letras y números',
             'conn.err_time_format': 'La hora debe tener el formato HH:MM',
             'conn.err_days_range': 'Los días deben estar entre 1 y 365',
+            'conn.err_remote_ip': 'Formato de IP del servidor remoto no válido',
+            'conn.err_remote_interval': 'El tiempo entre consultas debe ser de al menos 10 segundos',
 
             // ---- Dashboard page (pages_dashboard) ------------------------
             'dash.title': 'Panel',
@@ -670,6 +703,11 @@
             'dash.ip': 'IP:',
             'dash.rssi': 'RSSI:',
             'dash.quality': 'Calidad:',
+            'dash.remote_monitoring': 'Monitorización remota:',
+            'dash.remote_server_active': 'Servidor activo',
+            'dash.remote_connected': 'Conectado a ',
+            'dash.remote_disconnected': 'Desconectado del servidor',
+            'dash.remote_disabled': 'Deshabilitada',
             'dash.server': 'Servidor:',
             'dash.last_contact': 'Último contacto:',
             'dash.core0': 'Núcleo 0:',
