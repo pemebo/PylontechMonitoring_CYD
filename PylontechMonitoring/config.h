@@ -376,7 +376,7 @@ public:
     ScreenConfig screen;
     RemoteConfig remote;
 
-    String firmwareVersion = "0.96";
+    String firmwareVersion = "0.97";
     String currentTime     = "";
     String lastPwrUpdate   = "";
     uint16_t detectedModules = 0;
