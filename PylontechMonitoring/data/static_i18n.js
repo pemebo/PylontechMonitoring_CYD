@@ -97,6 +97,7 @@
             'conn.remote_client_mode': 'Client mode',
             'conn.remote_server_ip': 'Remote server IP:',
             'conn.remote_interval': 'Time between polls (s):',
+            'conn.remote_interval_min': 'Minimum 10 seconds',
 
             // ---- Settings page: NTP / Time -------------------------------
             'conn.ntp_time': 'NTP / Time',
@@ -609,6 +610,7 @@
             'conn.remote_client_mode': 'Modo cliente',
             'conn.remote_server_ip': 'IP del servidor remoto:',
             'conn.remote_interval': 'Tiempo entre consultas (s):',
+            'conn.remote_interval_min': 'Valor mínimo: 10 segundos',
 
             // ---- Settings page: NTP / Time -------------------------------
             'conn.ntp_time': 'NTP / Hora',
