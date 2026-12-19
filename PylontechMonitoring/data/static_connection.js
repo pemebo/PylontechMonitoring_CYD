@@ -4,6 +4,7 @@
 function initConnectionPage() {
     wifiLoadStatus();
     mqttLoad();
+    remoteLoad();
     tzLoad();
     timeLoad();
     ipLoad();
@@ -33,7 +34,11 @@ var SERVER_MSG_KEYS = {
     "Only alphanumeric characters (A-Z a-z 0-9)": "conn.msg_alnum",
     "Time must be in HH:MM format (00-23 / 00-59)": "conn.msg_time_format",
     "Days must be between 1 and 365": "conn.msg_days_range",
-    "Unsupported language": "conn.msg_unsupported_language"
+    "Unsupported language": "conn.msg_unsupported_language",
+    "Remote saved": "conn.msg_remote_saved",
+    "Server and client mode are mutually exclusive": "conn.msg_remote_mutex",
+    "Invalid server IP": "conn.msg_remote_ip",
+    "Interval must be at least 10 seconds": "conn.msg_remote_interval"
 };
 
 function serverMsg(raw) {
@@ -255,6 +260,77 @@ function mqttSave() {
         const m = document.getElementById("mqtt_msg");
         m.style.color = ok ? "#00ff00" : "#ff4444";
         m.textContent = serverMsg(txt);
+    });
+}
+
+// -------------------------------------------------------------
+// Remote monitoring (server/client)
+// -------------------------------------------------------------
+// Client-side mirror of the POST /api/remote rules (S8): the two mode
+// checkboxes are mutually exclusive (enforced on change) and client mode
+// requires a valid IPv4 plus a numeric interval >= 10 s. The server
+// re-validates every save, so its plain-text replies go through serverMsg().
+function remoteLoad() {
+    fetch("/api/remote")
+        .then(r => r.json())
+        .then(j => {
+            document.getElementById("remote_server").checked = !!j.serverMode;
+            document.getElementById("remote_client").checked = !!j.clientMode;
+            document.getElementById("remote_ip").value = j.serverIp || "";
+            document.getElementById("remote_interval").value = j.intervalSec;
+        });
+}
+
+function remoteModeToggle(which) {
+    const server = document.getElementById("remote_server");
+    const client = document.getElementById("remote_client");
+    if (which === "server" && server.checked) client.checked = false;
+    if (which === "client" && client.checked) server.checked = false;
+}
+
+// IPv4 mirror of the firmware validator: four digit-only octets, 0-255 each.
+function isValidIPv4(value) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+    if (!m) return false;
+    return m.slice(1).every(part => Number(part) <= 255);
+}
+
+function remoteSave() {
+    const m = document.getElementById("remote_msg");
+    const serverMode = document.getElementById("remote_server").checked;
+    const clientMode = document.getElementById("remote_client").checked;
+    const serverIp = document.getElementById("remote_ip").value;
+    const interval = Number(document.getElementById("remote_interval").value);
+
+    if (clientMode && !isValidIPv4(serverIp)) {
+        m.style.color = "#ff4444";
+        m.textContent = t("conn.err_remote_ip");
+        return;
+    }
+
+    if (clientMode && (!Number.isInteger(interval) || interval < 10)) {
+        m.style.color = "#ff4444";
+        m.textContent = t("conn.err_remote_interval");
+        return;
+    }
+
+    fetch("/api/remote", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+            serverMode: serverMode,
+            clientMode: clientMode,
+            serverIp: serverIp,
+            intervalSec: interval
+        })
+    })
+    .then(r => r.text().then(txt => ({ ok: r.ok, txt: txt })))
+    .then(({ ok, txt }) => {
+        m.style.color = ok ? "#00ff00" : "#ff4444";
+        m.textContent = serverMsg(txt);
+        // Re-read the device mode so the SPA gating (S7) reacts to a mode
+        // change without a full page reload.
+        if (ok && typeof refreshRemoteMode === "function") refreshRemoteMode();
     });
 }
 
@@ -568,6 +644,7 @@ function restartSave() {
 window.addEventListener("load", () => {
     wifiLoadStatus();
     mqttLoad();
+    remoteLoad();
     tzLoad();
     timeLoad();
     ipLoad();

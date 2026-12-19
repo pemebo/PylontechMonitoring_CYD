@@ -735,6 +735,45 @@ void PyDisplay::setEventCount(int n) {
     needsRedraw = true;
 }
 
+void PyDisplay::updateRemote(bool serverMode, bool clientMode, bool connected) {
+    if (remoteServerMode == serverMode &&
+        remoteClientMode == clientMode &&
+        remoteConnected == connected) {
+        return;
+    }
+
+    remoteServerMode = serverMode;
+    remoteClientMode = clientMode;
+    remoteConnected = connected;
+
+    // The STATUS rows are data-driven, so force the next throttled pass to
+    // repaint them without drawing from any task other than Task 2.
+    if (screen == DisplayScreen::STATUS) {
+        lastDataRedraw = 0;
+    }
+}
+
+void PyDisplay::remoteLinkLost() {
+    // A lost remote link must render exactly like a device without a battery
+    // (batteryConnected() == false): drop the freshness marker, the remote-fed
+    // module list and the remote-fed cell snapshots, then force every screen
+    // to repaint with its placeholder rows. The day-stats store is history
+    // (it also survives a local battery disconnect), so it is left untouched.
+    lastHasData = false;
+    modules.clear();
+    scrollOffset = 0;
+    for (size_t i = 1; i <= (size_t)MAX_MODULES && i < cellStore.size(); i++) {
+        if (!cellStore[i].have && cellStore[i].cells.empty()) continue;
+        cellStore[i].have = false;
+        cellStore[i].cells.clear();
+    }
+    setEventCount(0);
+    needsRedraw = true;
+    modulesDirty = true;
+    cellsDirty = true;
+    lastDataRedraw = 0;
+}
+
 void PyDisplay::drawStaticUI() {
     const char *const *ROW_LABELS = spanish ? ROW_LABELS_ES : ROW_LABELS_EN;
 
@@ -966,23 +1005,23 @@ void PyDisplay::drawValues() {
 // -----------------------------
 //  STATUS screen
 // -----------------------------
-// 16 device-health rows, scrolled 5 at a time. Every value is read from live
+// Device-health rows, scrolled 5 at a time. Every value is read from live
 // runtime state in Task 2 (no cross-task sharing). Labels are dark grey; the
 // value colour follows the table rule (themeFg() when neutral).
 
 // Row labels, indexed by slot (see drawStatusRow). Declared once so the label
-// list and the 16-row contract cannot drift apart.
-static const char *const STATUS_LABELS_EN[17] = {
+// list and the row-count contract cannot drift apart.
+static const char *const STATUS_LABELS_EN[18] = {
     "WiFi", "IP", "AP IP", "RSSI", "MQTT", "Broker", "Server", "Home Assistant disc", "Battery hub/stack",
     "UART", "Modules", "SD card", "SD free", "Export",
-    "Heap", "CPU", "Version"
+    "Heap", "CPU", "Version", "Remote"
 };
-static const char *const STATUS_LABELS_ES[17] = {
+static const char *const STATUS_LABELS_ES[18] = {
     "WiFi", "IP", "AP IP", "RSSI", "MQTT", "Broker", "Servidor", "Descubr. HA", "Batería hub/stack",
     "UART", "Módulos", "Tarjeta SD", "SD libre", "Exportar",
-    "Heap", "CPU", "Versión"
+    "Heap", "CPU", "Versión", "Remota"
 };
-static const int STATUS_TOTAL = 17;
+static const int STATUS_TOTAL = 18;
 static const int STATUS_VISIBLE = 5;
 
 void PyDisplay::drawStatusHeader() {
@@ -1103,12 +1142,24 @@ void PyDisplay::drawStatusRow(int16_t y, int slot) {
             color = py_mqtt.isDiscoveryActive() ? TFT_GREEN : TFT_DARKGREY;
             break;
         case 8: // Battery wiring mode
-            value = (g_batteryMode == BatteryMode::STACK) ? "STACK" :
-                    (g_batteryMode == BatteryMode::HUB)   ? "HUB" : tr("UNKNOWN", "DESCONOCIDO");
+            // A client-mode device has no local battery wiring at all: it renders
+            // the remote snapshot instead of a STACK/HUB stack.
+            if (remoteClientMode) {
+                value = tr("remote", "remoto");
+            } else {
+                value = (g_batteryMode == BatteryMode::STACK) ? "STACK" :
+                        (g_batteryMode == BatteryMode::HUB)   ? "HUB" : tr("UNKNOWN", "DESCONOCIDO");
+            }
             break;
-        case 9: // Battery UART link
-            value = py_uart.isReady() ? tr("link OK", "enlace OK") : tr("no link", "sin enlace");
-            color = py_uart.isReady() ? TFT_GREEN : TFT_RED;
+        case 9: // Battery UART link (or the remote link in client mode)
+            if (remoteClientMode) {
+                value = remoteConnected ? tr("remote OK", "remoto OK")
+                                        : tr("remote lost", "remoto perdido");
+                color = remoteConnected ? TFT_GREEN : TFT_RED;
+            } else {
+                value = py_uart.isReady() ? tr("link OK", "enlace OK") : tr("no link", "sin enlace");
+                color = py_uart.isReady() ? TFT_GREEN : TFT_RED;
+            }
             break;
         case 10: // Module count of the last PWR frame
             value = String(lastParsedStack.batteryCount);
@@ -1142,6 +1193,19 @@ void PyDisplay::drawStatusRow(int16_t y, int slot) {
         }
         case 16: // Firmware version
             value = config.firmwareVersion;
+            break;
+        case 17: // Remote-monitoring role and client link state
+            if (remoteServerMode) {
+                value = tr("Server", "Servidor");
+                color = TFT_GREEN;
+            } else if (remoteClientMode) {
+                value = remoteConnected ? tr("Connected", "Conectado")
+                                        : tr("Disconnected", "Desconectado");
+                color = remoteConnected ? TFT_GREEN : TFT_RED;
+            } else {
+                value = tr("Disabled", "Deshabilitada");
+                color = TFT_DARKGREY;
+            }
             break;
     }
 
@@ -1486,12 +1550,15 @@ void PyDisplay::drawCellScreen() {
     if (cellsModuleIndex >= 1 && cellsModuleIndex <= MAX_MODULES) {
         st = cellDayStats[cellsModuleIndex];
     }
-    bool showTodayCells = config.battery.enableBat;
+    bool showTodayCells = config.remote.clientMode || config.battery.enableBat;
     int todayKey = currentDayKey();
     // Never present yesterday's values as "today": stats are only shown once a
     // new-frame of the CURRENT day has been captured (or reset by the midnight
-    // rollover in loop()).
+    // rollover in loop()). A remote client copies the server's already-validated
+    // stats; when the local clock is unsynced it trusts the stored day key.
     bool hasToday = (todayKey >= 0 && st.dayKey == todayKey);
+    if (!hasToday && config.remote.clientMode && todayKey < 0 && st.dayKey >= 0)
+        hasToday = true;
 
     tft.setTextSize(1);
 
@@ -1666,6 +1733,7 @@ void PyDisplay::handleTap(int16_t x, int16_t y) {
             // lastDataRedraw = 0 (set AFTER drawCellScreen, which overwrites it
             // with millis()) makes loop() repaint as soon as the frame arrives.
             if (slot < realCount && !config.battery.enableBat &&
+                !config.remote.clientMode &&
                 g_batteryMode == BatteryMode::STACK) {
                 py_scheduler.enqueue("bat " + String(cellsModuleIndex));
                 lastDataRedraw = 0;

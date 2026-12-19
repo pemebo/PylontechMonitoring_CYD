@@ -39,17 +39,21 @@ document.addEventListener('click', function (e) {
 </header>
 
 <aside id="sidebar" class="sidebar">
+<!-- Elements marked data-client-hide are hidden while the device runs as a
+     remote client (S7): the MQTT section, Info's Modules/Health and the
+     Service entries Data export, SD card, Console and Frame Dump.
+     The gating itself lives in the script below (refreshRemoteMode). -->
 <nav id="sidebar-nav">
 
     <div class="sidebar-nav-section" data-i18n="nav.section_info">Info</div>
     <a href="#" onclick="loadPage('pages_dashboard'); return false;" data-i18n="nav.dashboard">Dashboard</a>
-    <a href="#" onclick="loadPage('pages_modules'); return false;" data-i18n="nav.modules">Modules</a>
-    <a href="#" onclick="loadPage('pages_health'); return false;" data-i18n="nav.health">Health</a>
+    <a href="#" onclick="loadPage('pages_modules'); return false;" data-i18n="nav.modules" data-client-hide>Modules</a>
+    <a href="#" onclick="loadPage('pages_health'); return false;" data-i18n="nav.health" data-client-hide>Health</a>
 
-    <div class="sidebar-nav-section" data-i18n="nav.section_mqtt">MQTT</div>
-    <a href="#" onclick="loadPage('pages_basevalue'); return false;" data-i18n="nav.battery_data">Battery data</a>
-    <a href="#" onclick="loadPage('pages_celldata'); return false;" data-i18n="nav.cells">Cells</a>
-    <a href="#" onclick="loadPage('pages_statistic'); return false;" data-i18n="nav.statistics">Statistics</a>
+    <div class="sidebar-nav-section" data-i18n="nav.section_mqtt" data-client-hide>MQTT</div>
+    <a href="#" onclick="loadPage('pages_basevalue'); return false;" data-i18n="nav.battery_data" data-client-hide>Battery data</a>
+    <a href="#" onclick="loadPage('pages_celldata'); return false;" data-i18n="nav.cells" data-client-hide>Cells</a>
+    <a href="#" onclick="loadPage('pages_statistic'); return false;" data-i18n="nav.statistics" data-client-hide>Statistics</a>
 
     <div class="sidebar-nav-section" data-i18n="nav.section_config">Config</div>
     <a href="#" onclick="loadPage('pages_connection'); return false;" data-i18n="nav.settings">Settings</a>
@@ -57,11 +61,11 @@ document.addEventListener('click', function (e) {
 
     <div class="sidebar-nav-section" data-i18n="nav.section_service">Service</div>
     <a href="#" onclick="loadPage('pages_log'); return false;" data-i18n="nav.log">Log</a>
-    <a href="#" onclick="loadPage('pages_dataexport'); return false;" data-i18n="nav.data_export">Data export</a>
-    <a href="#" onclick="loadPage('pages_sdcard'); return false;" data-i18n="nav.sd_card">SD card</a>
+    <a href="#" onclick="loadPage('pages_dataexport'); return false;" data-i18n="nav.data_export" data-client-hide>Data export</a>
+    <a href="#" onclick="loadPage('pages_sdcard'); return false;" data-i18n="nav.sd_card" data-client-hide>SD card</a>
     <a href="#" onclick="loadPage('pages_filemanager'); return false;" data-i18n="nav.file_manager">File manager</a>
-    <a href="#" onclick="loadPage('pages_console'); return false;" data-i18n="nav.console">Console</a>
-    <a href="#" onclick="loadPage('pages_framedump'); return false;" data-i18n="nav.frame_dump">Frame Dump</a>
+    <a href="#" onclick="loadPage('pages_console'); return false;" data-i18n="nav.console" data-client-hide>Console</a>
+    <a href="#" onclick="loadPage('pages_framedump'); return false;" data-i18n="nav.frame_dump" data-client-hide>Frame Dump</a>
     <a href="#" onclick="loadPage('pages_update'); return false;" data-i18n="nav.update">Update</a>
 
 </nav>
@@ -104,6 +108,15 @@ function isCurrentPageLoad(generation) {
 // Dynamically Load Subpages
 // -------------------------------------------------------------
 function loadPage(url) {
+    // Client mode: a hidden view cannot be opened (S7). Its sidebar link is
+    // hidden, so this only trips on a stale or manual call.
+    if (remoteMode === "client" && CLIENT_HIDDEN_PAGES.indexOf(url) >= 0) {
+        document.getElementById("content").innerHTML =
+            "<p>" + t("layout.client_mode_hidden") + "</p>";
+        return;
+    }
+
+    currentPage = url;
     const generation = ++pageLoadGeneration;
     runPageCleanup();
 
@@ -126,6 +139,7 @@ function loadPage(url) {
             const content = document.getElementById("content");
             content.innerHTML = html;
             applyI18n(content);
+            applyClientGating(content);
 
             const scripts = content.querySelectorAll("script");
 
@@ -210,6 +224,50 @@ function updateMqttIndicator() {
 }
 
 // -------------------------------------------------------------
+// Client-mode gating (S7)
+//
+// A device working as a remote client polls a server and renders the received
+// data, so the local battery-specific views are hidden: the whole MQTT
+// sidebar section, Info's Modules/Health, the Service entries Data export,
+// SD card, Console and Frame Dump, and the MQTT card in Settings. Dashboard,
+// Log, Settings, Screen, Update and the file manager stay visible.
+// Marked elements carry data-client-hide; hidden pages are additionally
+// refused by loadPage(). The mode is read from /api/dashboard at shell
+// startup and after every remote-config save (static_connection.js calls
+// refreshRemoteMode()).
+// -------------------------------------------------------------
+var remoteMode = "off";   // "off" until the first dashboard fetch resolves
+var currentPage = "";
+
+var CLIENT_HIDDEN_PAGES = [
+    "pages_modules", "pages_health",
+    "pages_basevalue", "pages_celldata", "pages_statistic",
+    "pages_dataexport", "pages_sdcard", "pages_console", "pages_framedump"
+];
+
+function applyClientGating(root) {
+    (root || document).querySelectorAll("[data-client-hide]").forEach(el => {
+        el.style.display = remoteMode === "client" ? "none" : "";
+    });
+}
+
+function refreshRemoteMode() {
+    fetch("/api/dashboard")
+        .then(r => r.json())
+        .then(d => {
+            const rm = (d.wifi && d.wifi.remote) || {};
+            remoteMode = (rm.mode === "client" || rm.mode === "server") ? rm.mode : "off";
+            applyClientGating();
+            // Close the startup race: a hidden page opened while the mode was
+            // still unknown bounces back to the Dashboard.
+            if (remoteMode === "client" && CLIENT_HIDDEN_PAGES.indexOf(currentPage) >= 0) {
+                loadPage("pages_dashboard");
+            }
+        })
+        .catch(() => {});
+}
+
+// -------------------------------------------------------------
 // Auto-Load Homepage (or subpage selected by URL)
 // -------------------------------------------------------------
 window.addEventListener("DOMContentLoaded", () => {
@@ -222,6 +280,8 @@ window.addEventListener("DOMContentLoaded", () => {
     } else {
         loadPage("pages_dashboard");
     }
+
+    refreshRemoteMode();
 });
 </script>
 

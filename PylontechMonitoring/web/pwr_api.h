@@ -11,11 +11,15 @@ static void handleApiPwrSet();
 static void registerPwrAPI() {
     server.on("/api/pwr/base", HTTP_GET, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Battery data is disabled in client mode"));
         handleApiPwrBase();
     });
 
     server.on("/api/pwr/set", HTTP_POST, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Battery data is disabled in client mode"));
         handleApiPwrSet();
     });
 }

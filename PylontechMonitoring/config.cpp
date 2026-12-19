@@ -281,6 +281,12 @@ void AppConfig::factoryDefaults() {
     use_gateway_ntp = false;   // factory default: manual NTP server
     manual_ntp      = true;
 
+    // Remote monitoring defaults
+    remote.serverMode = false;
+    remote.clientMode = false;
+    remote.serverIp   = "";
+    remote.intervalSec = 10;
+
     // Default PWR fields
     battery.fieldsPwr.clear();
 
@@ -876,6 +882,33 @@ void AppConfig::saveScreenConfig() {
 }
 
 // ----------------------------------------------------
+//  REMOTE MONITORING CONFIG
+// ----------------------------------------------------
+void AppConfig::loadRemoteConfig() {
+    Preferences p;
+    p.begin("remote", true);
+
+    remote.serverMode  = p.getBool("server", remote.serverMode);
+    remote.clientMode  = p.getBool("client", remote.clientMode);
+    remote.serverIp    = p.getString("ip", remote.serverIp);
+    remote.intervalSec = p.getUShort("interval", remote.intervalSec);
+
+    p.end();
+}
+
+void AppConfig::saveRemoteConfig() {
+    Preferences p;
+    p.begin("remote", false);
+
+    p.putBool("server", remote.serverMode);
+    p.putBool("client", remote.clientMode);
+    p.putString("ip", remote.serverIp);
+    p.putUShort("interval", remote.intervalSec);
+
+    p.end();
+}
+
+// ----------------------------------------------------
 //  HEALTH HISTORY (persistent across reboots, NVS chunks)
 //  Only the event list is stored; the transition state
 //  (modAlarmState/modThreshState) is RAM-only.
@@ -943,6 +976,8 @@ void AppConfig::load() {
 
     loadScreenConfig();
 
+    loadRemoteConfig();
+
     loadSdCardConfig();
 
     // Persistent Health History (survives reboots; only Reset clears it)
@@ -1005,6 +1040,8 @@ void AppConfig::save() {
     saveStatFields();
 
     saveScreenConfig();
+
+    saveRemoteConfig();
 
     saveSdCardConfig();
 }

@@ -14,11 +14,15 @@ static void handleApiStatSet();
 static void registerStatAPI() {
     server.on("/api/stat/values", HTTP_GET, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Statistics configuration is disabled in client mode"));
         handleApiStatValues();
     });
 
     server.on("/api/stat/set", HTTP_POST, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Statistics configuration is disabled in client mode"));
         handleApiStatSet();
     });
 }

@@ -10,6 +10,8 @@ extern HealthStatus health;
 // screen (same double-buffer access as the display task).
 inline void registerModulesAPI() {
     apiGet("/api/modules", []() {
+        if (config.remote.clientMode)
+            return apiError(409, F("Modules view is disabled in client mode"));
 
         DynamicJsonDocument doc(4096);
         PwrBuffer* pwr = pwrUseA ? &pwrA : &pwrB;

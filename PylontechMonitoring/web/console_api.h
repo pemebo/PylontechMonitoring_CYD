@@ -17,11 +17,20 @@ inline void registerConsoleAPI() {
             return apiError(400, F("Command cannot be empty"));
         }
 
+        // Client-mode devices have no local battery; commands would be dropped
+        // by the scheduler gate, so fail loudly instead of pretending success.
+        if (config.remote.clientMode) {
+            return apiError(409, F("Battery commands are disabled in client mode"));
+        }
+
         py_scheduler.enqueue(command);
         apiText("OK");
     });
 
     apiGetAuth("/api/lastframe", []() {
+        if (config.remote.clientMode)
+            return apiError(409, F("Console is disabled in client mode"));
+
         unsigned long start = millis();
         while (!py_uart.hasFrame()) {
             if (millis() - start > 2000)

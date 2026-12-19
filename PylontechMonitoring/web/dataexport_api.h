@@ -57,6 +57,8 @@ static void registerDataExportAPI() {
     // ---------------------------------------------------------
     server.on("/api/sdcard/config", HTTP_GET, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("SD card functionality is disabled in client mode"));
 
         server.setContentLength(CONTENT_LENGTH_UNKNOWN);
         server.send(200, "application/json", "");
@@ -85,6 +87,8 @@ static void registerDataExportAPI() {
     // ---------------------------------------------------------
     server.on("/api/sdcard/config", HTTP_POST, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("SD card functionality is disabled in client mode"));
 
         if (!server.hasArg("plain")) {
             server.send(400, "text/plain", "Missing body");
@@ -150,6 +154,8 @@ static void registerDataExportAPI() {
     // ---------------------------------------------------------
     server.on("/api/sdcard/export/data", HTTP_POST, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Data export is disabled in client mode"));
 
         if (sdCard.isExporting()) {
             server.send(409, "text/plain", "Export already in progress");
@@ -241,6 +247,8 @@ static void registerDataExportAPI() {
     // ---------------------------------------------------------
     server.on("/api/sdcard/export/history", HTTP_POST, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Data export is disabled in client mode"));
 
         if (sdCard.isExporting()) {
             server.send(409, "text/plain", "Export already in progress");
@@ -286,6 +294,8 @@ static void registerDataExportAPI() {
     // ---------------------------------------------------------
     server.on("/api/sdcard/export/stop", HTTP_POST, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Data export is disabled in client mode"));
 
         sdCard.stopExport();
         server.send(200, "text/plain", "Export stopped");
@@ -296,6 +306,8 @@ static void registerDataExportAPI() {
     // ---------------------------------------------------------
     server.on("/api/sdcard/export/status", HTTP_GET, []() {
         if (!authOk()) return authFail();
+        if (config.remote.clientMode)
+            return apiError(409, F("Data export is disabled in client mode"));
 
         String statusJson = sdCard.getExportStatusJson();
         // Room for every key plus the "kinds" array, with ArduinoJson's

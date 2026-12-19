@@ -12,12 +12,12 @@
 
 // ----------------------------------------------------
 // FreeRTOS CPU Runtime Stats
+// NOTE: vTaskGetRunTimeStats() is NOT present in the prebuilt FreeRTOS
+// libraries of the official ESP32 Arduino cores (verified: 2.0.17 and 3.0.7,
+// configGENERATE_RUN_TIME_STATS is off in the shipped libfreertos.a).
+// The stats below therefore report "unknown" (-1) until a core providing
+// the symbol is used.
 // ----------------------------------------------------
-extern "C" uint32_t ulHighFrequencyTimerTicks = 0;
-
-void IRAM_ATTR highFreqTimer(void* arg) {
-    ulHighFrequencyTimerTicks++;
-}
 
 // Parses the vTaskGetRunTimeStats output into tasks + core load. Single source
 // of truth shared by buildCpuJson(), printCpuStats() and getCpuLoads().
@@ -28,10 +28,12 @@ static void parseRunTimeStats(int &load0, int &load1,
     load0 = -1;
     load1 = -1;
     if (tasks) tasks->clear();
+    return;  // vTaskGetRunTimeStats unavailable in prebuilt core libs
+
 
     char buffer[4096];
     memset(buffer, 0, sizeof(buffer));
-    vTaskGetRunTimeStats(buffer);
+    // vTaskGetRunTimeStats(buffer);  // re-enable when building with a core that ships it
 
     char* saveLine = nullptr;
     char* line = strtok_r(buffer, "\n", &saveLine);
@@ -96,23 +98,8 @@ void SystemManager::begin() {
     prefs.end();
 
     Log(LOG_INFO, "SystemManager: BootCounter = " + String(bootCounter));
-    // ----------------------------------------------------
-    // High-Frequency Timer for FreeRTOS CPU statistics
-    // ----------------------------------------------------
-    const esp_timer_create_args_t timerArgs = {
-        .callback = &highFreqTimer,
-        .arg = nullptr,
-        .dispatch_method = ESP_TIMER_TASK,
-        .name = "cpu_timer"
-    };
-
-    esp_timer_handle_t timerHandle;
-    esp_timer_create(&timerArgs, &timerHandle);
-
-    // 1 µs Takt (1 MHz)
-    esp_timer_start_periodic(timerHandle, 100);
-
-    Log(LOG_INFO, "SystemManager: CPU Runtime Stats aktiviert");
+    // High-Frequency timer for FreeRTOS CPU stats is not created: the prebuilt
+    // core libs do not provide vTaskGetRunTimeStats(), so the counter has no consumer.
 
 }
 

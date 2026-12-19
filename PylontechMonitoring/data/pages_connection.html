@@ -48,8 +48,8 @@
 </div>
 
 
-<!-- MQTT ------------------------------------------------------------ -->
-<div class="conn-box mqtt-box">
+<!-- MQTT (hidden in client mode — S7) -------------------------------- -->
+<div class="conn-box mqtt-box" data-client-hide>
     <div class="conn-header mqtt-header" data-i18n="conn.mqtt">MQTT</div>
     <div class="conn-body">
 
@@ -88,6 +88,40 @@
         <button class="btn-save" onclick="mqttSave()" data-i18n="conn.save">Save</button>
 
         <div id="mqtt_msg" class="msg"></div>
+    </div>
+</div>
+
+
+<!-- REMOTE MONITORING (S8) ------------------------------------------- -->
+<div class="conn-box remote-box">
+    <div class="conn-header remote-header" data-i18n="conn.remote_title">Remote monitoring</div>
+    <div class="conn-body">
+
+        <table class="conn-table">
+            <tr>
+                <td colspan="2">
+                    <label><input type="checkbox" id="remote_server" onchange="remoteModeToggle('server')"> <span data-i18n="conn.remote_server_mode">Server mode</span></label>
+                </td>
+            </tr>
+            <tr>
+                <td colspan="2">
+                    <label><input type="checkbox" id="remote_client" onchange="remoteModeToggle('client')"> <span data-i18n="conn.remote_client_mode">Client mode</span></label>
+                </td>
+            </tr>
+            <tr>
+                <td colspan="2">
+                    <span data-i18n="conn.remote_server_ip">Remote server IP:</span>
+                    <input type="text" id="remote_ip">
+                    <span data-i18n="conn.remote_interval">Time between polls (s):</span>
+                    <input type="number" id="remote_interval" min="10" value="10">
+                    <span data-i18n="conn.remote_interval_min" style="font-size:12px; color:#666; margin-left:6px;">Minimum 10 seconds</span>
+                </td>
+            </tr>
+        </table>
+
+        <button class="btn-save" onclick="remoteSave()" data-i18n="conn.save">Save</button>
+
+        <div id="remote_msg" class="msg"></div>
     </div>
 </div>
 

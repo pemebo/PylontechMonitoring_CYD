@@ -18,6 +18,8 @@ inline void registerCellsAPI() {
     // GET /api/cells
     // ---------------------------------------------------------
     apiGet("/api/cells", []() {
+        if (config.remote.clientMode)
+            return apiError(409, F("Cells view is disabled in client mode"));
 
         DynamicJsonDocument doc(8192);
         doc["enableBat"] = config.battery.enableBat;
@@ -51,6 +53,9 @@ inline void registerCellsAPI() {
     // POST /api/cells/load  (send "bat N" per present module)
     // ---------------------------------------------------------
     apiPost("/api/cells/load", []() {
+        if (config.remote.clientMode) {
+            return apiError(409, F("Cells view is disabled in client mode"));
+        }
         if (config.battery.enableBat) {
             return apiError(409, F("BAT polling is managed by the scheduler"));
         }

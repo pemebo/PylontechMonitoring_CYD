@@ -310,6 +310,7 @@ body {
 .lock-header { background: #9933cc; }
 .screen-header { background: #008080; }
 .restart-header { background: #aa4433; }
+.remote-header { background: #4f6ea8; }
 
 /* Screen page: fixed-width first column so the Power Control checkboxes
    (Schedule / Auto power-off) line up with the Display ones above. */

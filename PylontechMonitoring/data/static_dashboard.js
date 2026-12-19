@@ -106,6 +106,24 @@ function loadDashboard() {
             wifi_ip.textContent = d.wifi.ip;
             wifi_rssi.textContent = d.wifi.rssi;
             wifi_quality.textContent = wifiQuality(d.wifi.rssi);
+
+            // Remote monitoring row (S6): map the machine-readable wifi.remote
+            // payload to the localized wording. The dash.remote_connected key
+            // keeps its trailing space on purpose — the server IP is appended
+            // directly after it ("Conectado a " + serverIp).
+            const rm = d.wifi.remote || {};
+            const remoteEl = document.getElementById("wifi_remote");
+            if (remoteEl) {
+                if (rm.mode === "server") {
+                    remoteEl.textContent = t("dash.remote_server_active");
+                } else if (rm.mode === "client") {
+                    remoteEl.textContent = rm.connected
+                        ? t("dash.remote_connected") + rm.serverIp
+                        : t("dash.remote_disconnected");
+                } else {
+                    remoteEl.textContent = t("dash.remote_disabled");
+                }
+            }
             mqtt_status.textContent =
                 !d.mqtt.enabled ? t("layout.mqtt_disabled") :
                 d.mqtt.connected ? t("layout.mqtt_active") : t("layout.mqtt_disconnected");
