@@ -14,6 +14,7 @@
 #include "web/statistics_api.h"
 #include "web/cells_api.h"
 #include "web/screen_api.h"
+#include "web/api_remote.h"
 #include "web/service_api.h"
 #include "web/framedump_api.h"
 #include "web/dataexport_api.h"
@@ -47,6 +48,13 @@ void registerRoutes() {
 
     apiGetAuth("/api/network", apiNetworkGet);
     apiPostAuth("/api/network", apiNetworkPost);
+
+    // Public data endpoint for remote-monitoring clients. Configuration and
+    // control remain authenticated below.
+    apiGet("/api/remote/data", apiRemoteData);
+
+    apiGetAuth("/api/remote", apiRemoteGet);
+    apiPostAuth("/api/remote", apiRemotePost);
 
     server.on("/api/password", HTTP_POST, []() {
         if (!authOk()) return authFail();

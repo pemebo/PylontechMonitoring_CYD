@@ -21,7 +21,9 @@ inline void registerScreenAPI() {
     // ---------------------------------------------------------
     apiGetAuth("/api/screen", []() {
 
-        StaticJsonDocument<512> doc;
+        // Sized for config + state + the read-only view block; a too-small
+        // document silently truncates serializeJson output.
+        StaticJsonDocument<1024> doc;
 
         JsonObject cfg = doc.createNestedObject("config");
         cfg["enabled"]    = config.screen.enabled;
@@ -41,6 +43,21 @@ inline void registerScreenAPI() {
         st["screenOn"] = display.isScreenOn();
         st["wifiOk"]   = screenWifiOk();
         st["timeValid"] = config.isSystemTimeValid();
+
+        // Diagnostic view of the values the TFT actually renders. Read-only, and
+        // only useful over the authenticated API: it shows whether a data source
+        // (local battery frames or the remote poller) reached the display state.
+        JsonObject view = doc.createNestedObject("view");
+        view["hasData"]   = display.viewHasData();
+        view["fresh"]     = display.viewIsConnected();
+        view["ageMs"]     = display.viewDataAgeMs();
+        view["volt_mV"]   = display.viewVolt_mV();
+        view["curr_mA"]   = display.viewCurr_mA();
+        view["soc"]       = display.viewSoc();
+        view["powerW"]    = display.viewPowerW();
+        view["status"]    = display.viewStackStatus();
+        view["modules"]   = display.viewModuleCount();
+        view["redraw"]    = display.viewNeedsRedraw();
 
         String out;
         serializeJson(doc, out);

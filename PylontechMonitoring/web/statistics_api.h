@@ -17,6 +17,8 @@ inline void registerStatisticsAPI() {
     // GET /api/statistics
     // ---------------------------------------------------------
     apiGet("/api/statistics", []() {
+        if (config.remote.clientMode)
+            return apiError(409, F("Statistics view is disabled in client mode"));
 
         DynamicJsonDocument doc(8192);
         doc["enableStat"] = config.battery.enableStat;
@@ -48,6 +50,9 @@ inline void registerStatisticsAPI() {
     // POST /api/statistics/load  (send "stat N" per present module)
     // ---------------------------------------------------------
     apiPost("/api/statistics/load", []() {
+        if (config.remote.clientMode)
+            return apiError(409, F("Statistics view is disabled in client mode"));
+
         int n = 0;
         for (auto &m : currentPwrModules()) {
             if (!m.present) continue;

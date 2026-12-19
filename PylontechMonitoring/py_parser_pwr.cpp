@@ -257,13 +257,8 @@ static int roundAvg(long sum, int n) {
     return (int)((sum + n / 2) / n);
 }
 
-// SOC strategy: average of module SOCs unless the stack is actively
-// discharging (negative stack current), in which case the minimum is shown
-// (conservative). Using the measured stack current instead of the per-module
-// status avoids falling to the minimum while charging just because a module
-// is balancing / full / idle and does not report "Charge".
-static int computeStackSoc(long sumSoc, int minSoc, int n, long totalCurrent_mA) {
-    if (totalCurrent_mA < 0) return minSoc;
+// SOC strategy: rounded average of module SOCs for every stack status.
+static int computeStackSoc(long sumSoc, int n) {
     return roundAvg(sumSoc, n);
 }
 
@@ -613,7 +608,6 @@ static ParseResult parsePwrFrameStackMode(const String& raw,
     long sumVolt = 0;
     long sumCurr = 0;
     long sumSoc  = 0;
-    int minSoc   = 999;
     int maxTemp  = -999;
 
     for (auto& m : modulesOut) {
@@ -621,13 +615,12 @@ static ParseResult parsePwrFrameStackMode(const String& raw,
         sumCurr += m.current_mA;
         sumSoc  += m.soc;
 
-        if (m.soc < minSoc) minSoc = m.soc;
         if (m.temperature > maxTemp) maxTemp = m.temperature;
     }
 
     stackOut.avgVoltage_mV   = sumVolt / count;
     stackOut.totalCurrent_mA = sumCurr;
-    stackOut.soc             = computeStackSoc(sumSoc, minSoc, count, stackOut.totalCurrent_mA);
+    stackOut.soc             = computeStackSoc(sumSoc, count);
     stackOut.temperature     = maxTemp;
 
     config.lastPwrUpdate = config.getCurrentTimeString();
@@ -802,7 +795,6 @@ static ParseResult parsePwrFrameHubMode(const String& raw,
 
     int totalModules = 0;
     long totalSocSum = 0;
-    int totalSocMin  = 999;
 
     for (auto &hubPair : hubMap) {
         int hubID = hubPair.first;
@@ -820,14 +812,12 @@ static ParseResult parsePwrFrameHubMode(const String& raw,
             long sumVolt = 0;
             long sumCurr = 0;
             long sumSoc  = 0;
-            int minSoc   = 999;
             int maxTemp  = -999;
 
             for (auto &m : mods) {
                 sumVolt += m.voltage_mV;
                 sumCurr += m.current_mA;
                 sumSoc  += m.soc;
-                if (m.soc < minSoc) minSoc = m.soc;
                 if (m.temperature > maxTemp) maxTemp = m.temperature;
             }
 
@@ -835,7 +825,7 @@ static ParseResult parsePwrFrameHubMode(const String& raw,
 
             s.avgVoltage_mV   = sumVolt / mods.size();
             s.totalCurrent_mA = sumCurr;
-            s.soc             = computeStackSoc(sumSoc, minSoc, (int)mods.size(), s.totalCurrent_mA);
+            s.soc             = computeStackSoc(sumSoc, (int)mods.size());
             s.temperature     = maxTemp;
 
             lastParsedHub.hubs[hubID][stackID] = s;
@@ -850,7 +840,6 @@ static ParseResult parsePwrFrameHubMode(const String& raw,
                 total.temperature = s.temperature;
 
             totalSocSum += sumSoc;
-            if (minSoc < totalSocMin) totalSocMin = minSoc;
         }
     }
 
@@ -865,7 +854,7 @@ static ParseResult parsePwrFrameHubMode(const String& raw,
 
     stackOut = total;
     stackOut.status = computeStackStatus(modulesOut);
-    stackOut.soc    = computeStackSoc(totalSocSum, totalSocMin, totalModules, stackOut.totalCurrent_mA);
+    stackOut.soc    = computeStackSoc(totalSocSum, totalModules);
     config.detectedModules = totalModules;
     config.lastPwrUpdate = config.getCurrentTimeString();
 

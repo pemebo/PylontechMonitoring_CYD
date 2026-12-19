@@ -102,6 +102,17 @@ void PySdCard::begin() {
 }
 
 void PySdCard::loop() {
+    // Client mode hides the SD card / Data export views and disables their
+    // functionality. Stop a session that was running when the mode switched
+    // and perform no export work while client mode is active.
+    if (config.remote.clientMode) {
+        if (isExporting()) {
+            Log(LOG_INFO, "SD: Export stopped in client mode");
+            finishExport(ExportState::STOPPED);
+        }
+        return;
+    }
+
     if (!sdReady) return;
 
     // Free space must follow the card, not the value read at mount time.
@@ -867,6 +878,10 @@ void PySdCard::flushDatalistQueue() {
 bool PySdCard::startDataExport(uint32_t timeFrom_, uint32_t timeTo_,
                                const std::vector<int>& modules,
                                bool wantPwr, bool wantBat) {
+    if (config.remote.clientMode) {
+        Log(LOG_WARN, "SD: Data export refused in client mode");
+        return false;
+    }
     if (isExporting()) {
         Log(LOG_WARN, "SD: Export already in progress");
         return false;
@@ -913,6 +928,10 @@ bool PySdCard::startDataExport(uint32_t timeFrom_, uint32_t timeTo_,
 }
 
 bool PySdCard::startHistoryExport(int module) {
+    if (config.remote.clientMode) {
+        Log(LOG_WARN, "SD: History export refused in client mode");
+        return false;
+    }
     if (isExporting()) {
         Log(LOG_WARN, "SD: Export already in progress");
         return false;

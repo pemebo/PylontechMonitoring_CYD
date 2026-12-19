@@ -77,6 +77,9 @@ este proyecto se creó usando OpenCode + Gentle AI y los modelos DeepSeek V4.1 F
 * MQTT support:
   * Publishes SOC, voltage, current, temperature, state, cell data, statistics, …
   * Home Assistant autodiscovery (per-module and per-cell topics)
+* Remote monitoring — a battery-connected device (server mode) shares its parsed battery snapshot over
+  WiFi through a public read-only JSON API; a second battery-less device (client mode) polls it and
+  renders the battery on its own TFT, with no console wiring needed
 * TFT display (ILI9341 240x320) with touch (XPT2046) — MAIN, MODULES, CELLS and STATUS screens,
   dark/light theme, brightness, schedule/auto power-off (one tap wakes the panel)
 * SD card logging and CSV export of PWR, BAT and History data
@@ -107,6 +110,10 @@ este proyecto se creó usando OpenCode + Gentle AI y los modelos DeepSeek V4.1 F
 * Soporte MQTT:
   * Publica SOC, tensión, corriente, temperatura, estado, datos de celdas, estadísticas, …
   * Autodescubrimiento para Home Assistant (topics por módulo y por celda)
+* Monitorización remota — un dispositivo con batería (modo servidor) comparte su instantánea de datos
+  de la batería ya parseada por WiFi mediante una API JSON pública y de solo lectura; un segundo
+  dispositivo sin batería (modo cliente) la sondea y muestra la batería en su propia TFT, sin
+  necesidad de conectar la consola
 * Información en pantalla TFT (ILI9341 240x320) con táctil (XPT2046) — pantallas MAIN, MODULES, CELLS y STATUS,
   tema claro/oscuro, brillo, programación horaria/apagado automático (un toque despierta la pantalla)
 * Registro en tarjeta SD y exportación CSV de datos PWR, BAT e History
@@ -296,6 +303,7 @@ Everything is stored in **ESP32 NVS** (no config files) and edited from the web 
 * `config` namespace — WiFi, MQTT, NTP, device settings
 * `battery_pwr` / `battery_bat` / `battery_stat` — polling intervals, enabled flags, field configs
 * `screen` — display settings; `touch` — touch calibration
+* `remote` — remote monitoring (server/client mode, server IP, poll interval)
 
 The scheduler polls the battery (`pwr` / `bat` / `stat`) at configurable intervals (defaults: 60 s /
 5 min / 30 min). BAT and STAT parsers can be enabled/disabled individually.
@@ -307,9 +315,84 @@ Todo se guarda en la **NVS del ESP32** (sin archivos de configuración) y se edi
 * namespace `config` — WiFi, MQTT, NTP, ajustes del dispositivo
 * `battery_pwr` / `battery_bat` / `battery_stat` — intervalos de sondeo, flags de habilitación, configuración de campos
 * `screen` — ajustes de pantalla; `touch` — calibración táctil
+* `remote` — monitorización remota (modo servidor/cliente, IP del servidor, intervalo de sondeo)
 
 El planificador interroga la batería (`pwr` / `bat` / `stat`) a intervalos configurables (por defecto:
 60 s / 5 min / 30 min). Los parsers BAT y STAT se pueden habilitar/deshabilitar individualmente.
+
+## Remote monitoring / Monitorización remota
+
+A battery-connected ESP32 can act as a **server**: it keeps all its normal functionality and, in
+addition, serves a public, read-only JSON snapshot of the parsed battery data (stack values, per-module
+data, health events). A second, battery-less ESP32 can act as a **client**: it polls that endpoint and
+renders the battery on its own TFT touchscreen, with no battery console wiring needed.
+
+* **Configuration**: Settings page → *Remote monitoring* card (server/client checkboxes, remote server
+  IP, poll interval ≥ 10 s). Stored in the NVS `remote` namespace. Server and client modes are
+  mutually exclusive.
+* **Data API (public, no authentication)**: `GET /api/remote/data` returns the current snapshot —
+  stack SOC/status/voltage/current/temperature, per-module values and cell min/max/delta, event count.
+  Add `?module=N` to also receive that module's individual cell voltages and today's min/max/delta
+  extremes. The endpoint keeps no state between requests, so several clients can poll it concurrently.
+* **Client behaviour**: polls every `intervalSec` seconds while the screen is on; while the panel is
+  off it only performs a TCP connectivity probe (no data requests). If the server becomes unreachable,
+  the display shows exactly the same state as with no battery connected.
+* **Client mode gating**: the web UI hides the battery-dependent sections (MQTT, Modules/Health info,
+  Data export, SD card, Console, Frame dump) and their APIs answer HTTP 409. Stored MQTT settings are
+  preserved and restored when leaving client mode.
+* **TFT status**: the STATUS screen shows the role — `Server`, `Connected`/`Disconnected` (client) or
+  `Disabled`.
+
+**----Español----**
+
+Un ESP32 con batería puede actuar como **servidor**: mantiene toda su funcionalidad normal y, además,
+servir una instantánea JSON pública y de solo lectura con los datos de la batería ya parseados (valores
+del stack, datos por módulo, eventos de salud). Un segundo ESP32 sin batería puede actuar como
+**cliente**: sondea ese endpoint y muestra la batería en su propia pantalla táctil TFT, sin necesidad
+de conectar la consola de la batería.
+
+* **Configuración**: página Settings → tarjeta *Monitorización remota* (casillas servidor/cliente, IP
+  del servidor remoto, intervalo de sondeo ≥ 10 s). Se guarda en el namespace NVS `remote`. Los modos
+  servidor y cliente son mutuamente excluyentes.
+* **API de datos (pública, sin autenticación)**: `GET /api/remote/data` devuelve la instantánea actual
+  — SOC/estado/tensión/corriente/temperatura del stack, valores por módulo y mínimo/máximo/delta de
+  celdas, número de eventos. Añade `?module=N` para recibir además las tensiones individuales de las
+  celdas de ese módulo y los extremos mínimo/máximo/delta de hoy. El endpoint no guarda estado entre
+  peticiones, por lo que varios clientes pueden sondearlo a la vez.
+* **Comportamiento del cliente**: sondea cada `intervalSec` segundos mientras la pantalla está
+  encendida; cuando el panel está apagado solo realiza una sonda de conectividad TCP (sin peticiones
+  de datos). Si el servidor deja de ser alcanzable, la pantalla muestra exactamente el mismo estado
+  que sin batería conectada.
+* **Restricciones del modo cliente**: la interfaz web oculta las secciones dependientes de la batería
+  (MQTT, información de Modules/Health, Data export, SD card, Console, Frame dump) y sus APIs
+  responden HTTP 409. Los ajustes MQTT guardados se conservan y se restauran al salir del modo
+  cliente.
+* **Estado en la TFT**: la pantalla STATUS muestra el rol — `Servidor`, `Conectado`/`Desconectado`
+  (cliente) o `Deshabilitada`.
+
+## HTTP APIs / APIs HTTP
+
+The firmware exposes a series of HTTP APIs on port 80. Some are **public** (no authentication
+required) — used by the remote-monitoring clients and the web SPA before login (battery
+snapshot, dashboard, health, modules, cells, statistics, log, language) — and the rest are
+protected with **HTTP Basic Auth** (configuration and control: WiFi, MQTT, network, time,
+screen, remote config, SD export, file manager, console, OTA, restart).
+
+The complete specification of every endpoint — its input parameters and the values returned in
+the response JSON — is documented in **[API.md](API.md)** (in English and Spanish).
+
+**----Español----**
+
+El firmware expone una serie de APIs HTTP en el puerto 80. Algunas son **públicas** (sin
+autenticación) — las usan los clientes de monitorización remota y la SPA web antes de iniciar
+sesión (instantánea de la batería, dashboard, salud, módulos, celdas, estadísticas, log,
+idioma) — y el resto están protegidas con **HTTP Basic Auth** (configuración y control: WiFi,
+MQTT, red, hora, pantalla, config remota, exportación SD, file manager, consola, OTA,
+reinicio).
+
+La especificación completa de todos los endpoints — sus parámetros de entrada y los valores que
+devuelven en el JSON de respuesta — está documentada en **[API.md](API.md)** (en inglés y
+español).
 
 ## Architecture / Arquitectura
 
