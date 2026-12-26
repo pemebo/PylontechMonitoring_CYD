@@ -11,7 +11,6 @@
 #include <WiFi.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
-#include <TimeLib.h>
 #include <SPIFFS.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -90,18 +89,6 @@ static void onFailedAlloc(size_t size, uint32_t caps, const char* fn) {
 //  Global Data Structures
 // =========================
 
-// Magic Header – MUSS in der .bin stehen
-const char OTA_MAGIC_HEADER[] = "PYLONTECH_FW_V1";
-
-
-
-// Global queue handle
-QueueHandle_t mqttQueue;
-QueueHandle_t rtWakeQueue;
-
-// frameQueue kommt aus config.cpp (extern in config.h deklariert)
-extern QueueHandle_t frameQueue;
-
 // Global objects
 PyUart py_uart;
 extern PyScheduler py_scheduler;
@@ -127,9 +114,9 @@ void realtimeTask(void* parameter) {
             continue;
         }
 
-        // 1) UART must be ready
+        // 1) UART must be ready: first start, or link lost
         if (!py_uart.isReady()) {
-py_uart.begin(BAT_RX_PIN, BAT_TX_PIN);
+            py_uart.begin(BAT_RX_PIN, BAT_TX_PIN);
             vTaskDelay(100);
             continue;
         }
@@ -215,8 +202,6 @@ py_uart.begin(BAT_RX_PIN, BAT_TX_PIN);
 // boundary in noncriticalTask() can enclose it without re-indenting ~190 lines.
 // It never returns normally; an escaping exception unwinds to that boundary.
 static void noncriticalTaskLoop() {
-    MqttMessage msg;
-
     unsigned long lastSched = 0;
     unsigned long lastMqtt  = 0;
     unsigned long lastWeb   = 0;
@@ -237,12 +222,7 @@ static void noncriticalTaskLoop() {
             py_scheduler.loop();
         }
 
-        // 2) MQTT raw queue
-        while (xQueueReceive(mqttQueue, &msg, 0) == pdTRUE) {
-            py_mqtt.publishRaw(msg.topic, msg.payload);
-        }
-
-        // 2.5) Feed BAT cell data to the display.
+        // 2) Feed BAT cell data to the display.
         // Consume by sequence, not by the one-shot flag: the flag is shared with
         // MQTT (cleared in PyMqtt::loop) and stays latched while MQTT is disabled,
         // which used to rebuild the cell store on every ~1 ms loop iteration.
@@ -314,10 +294,12 @@ static void noncriticalTaskLoop() {
         if (pwrFrameSeq != lastDisplayPwrSeq) {
             lastDisplayPwrSeq = pwrFrameSeq;
 
-            auto pwr = pwrUseA ? pwrA : pwrB;
+            // By reference: a copy needs about 1 KB per module. Task 1 writes the
+            // other buffer, and it takes two more frames to reach this one.
+            const PwrBuffer &pwr = pwrUseA ? pwrA : pwrB;
 
             if (!pwr.modules.empty()) {
-                auto &s = pwr.stack;
+                const auto &s = pwr.stack;
 
                 display.updatePwr(
                     s.avgVoltage_mV,
@@ -326,38 +308,39 @@ static void noncriticalTaskLoop() {
                     s.soc,
                     s.status
                 );
-                // Snapshot the health event count at the PWR frame boundary (the
-                // parser has already updated it and bumped pwrFrameSeq), so the
-                // main-screen EVENTS row is read in Task 2, not raced with Task 1.
-                display.setEventCount((int)health.events.size());
-
                 // Snapshot per-module data for the modules screen.
                 // Function-static and reused: capacity persists after the first
                 // frame, so the steady state does not allocate.
                 static std::vector<DisplayModule> mods;
                 mods.clear();
                 mods.reserve(pwr.modules.size());
-                for (const auto &m : pwr.modules) {
-                    if (!m.present) continue;
+                int eventCount;
+                {
+                    HealthLock lock(healthMutex);
+                    eventCount = (int)health.events.size();
+                    for (const auto &m : pwr.modules) {
+                        if (!m.present) continue;
 
-                    DisplayModule dm;
-                    dm.index = m.index;
-                    dm.soc = m.soc;
-                    dm.volt_mV = m.voltage_mV;
-                    dm.curr_mA = m.current_mA;
-                    dm.temp_mC = m.temperature;
-                    dm.cellDiff_mV = -1;
-                    dm.status = 0;
+                        DisplayModule dm;
+                        dm.index = m.index;
+                        dm.soc = m.soc;
+                        dm.volt_mV = m.voltage_mV;
+                        dm.curr_mA = m.current_mA;
+                        dm.temp_mC = m.temperature;
+                        dm.cellDiff_mV = -1;
+                        dm.status = 0;
 
-                    for (const auto &h : health.modules) {
-                        if (h.index != m.index) continue;
-                        dm.cellDiff_mV = (int)(h.cellDiff * 1000.0f + 0.5f);
-                        dm.status = (h.status == "Error")   ? 2 :
-                                    (h.status == "Warning") ? 1 : 0;
-                        break;
+                        for (const auto &h : health.modules) {
+                            if (h.index != m.index) continue;
+                            dm.cellDiff_mV = (int)(h.cellDiff * 1000.0f + 0.5f);
+                            dm.status = (h.status == "Error")   ? 2 :
+                                        (h.status == "Warning") ? 1 : 0;
+                            break;
+                        }
+                        mods.push_back(dm);
                     }
-                    mods.push_back(dm);
                 }
+                display.setEventCount(eventCount);
                 display.updateModules(mods);
             }
 
@@ -365,7 +348,7 @@ static void noncriticalTaskLoop() {
             // PWR only reports Vlow/Vhigh per module (no cell numbers), so the
             // values are captured without a cell index or a capture time.
             if (!config.battery.enableBat) {
-                for (auto &m : pwr.modules) {
+                for (const auto &m : pwr.modules) {
                     if (!m.present) continue;
                     String vlo = m.fields.asString("Vlow");
                     String vhi = m.fields.asString("Vhigh");
@@ -479,25 +462,13 @@ void setup() {
     // Load configuration (the existing load() takes care of everything)
     config.load();
 
-    // Create MQTT queue. Depth reduced 50 -> 12: 12 * 192 B = 2,304 B instead of
-    // 9,732 B, returned to the 8-bit pool even when MQTT is disabled. Task 2
-    // drains the queue every 20 ms, so 12 pending messages is ample.
-    mqttQueue = xQueueCreate(
-        12,                      // number of buffered messages
-        sizeof(MqttMessage)      // size of each element
-    );
-
-    if (mqttQueue == NULL) {
-        Log(LOG_ERROR, "MQTT Queue could not be created!");
-    }
-
-    // UART + Scheduler
+    // Scheduler. The battery UART is opened by Task 1 (RX=22, TX=27, CN1): the
+    // detection and wake-up take 14 to 32 s, and the display, WiFi and web must
+    // not wait for them.
     // Client mode is a battery-less remote display: it never opens the battery
     // UART (no wake sequence, no baud switch, no commands). Only the scheduler
     // state is initialized so the rest of the code keeps working unchanged.
-    if (!config.remote.clientMode) {
-        py_uart.begin(BAT_RX_PIN, BAT_TX_PIN);  // RX=22, TX=27 (CN1)
-    } else {
+    if (config.remote.clientMode) {
         Log(LOG_INFO, "Client mode: local battery UART disabled");
     }
     py_scheduler.begin(&py_uart);

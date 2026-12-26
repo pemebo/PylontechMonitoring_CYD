@@ -15,19 +15,11 @@ struct BatData;
 struct StatField;
 struct StatData;
 
-struct MqttMessage {
-    char topic[128];
-    char payload[64];
-};
-
 class PyMqtt {
 public:
     // Core lifecycle
     void begin();
     void loop();
-
-    // Raw publish (Task1 → Task2)
-    bool publishRaw(const String& topic, const String& payload);
 
     // Publish parsed data
     void publishStack(const BatteryStack& stack);
@@ -40,7 +32,7 @@ public:
 
     bool isConnected() { return !config.remote.clientMode && mqttClient.connected(); }
     void publishDiscoveryStatModule(int moduleIndex);
-    bool publishDirect(const String& topic, const String& payload);
+    bool publishDirect(const String& topic, const String& payload, bool retain = false);
 
 
 
@@ -66,6 +58,10 @@ private:
     // Decimal precision based on unit
     int decimalsForUnit(const String& unit);
 
+    // Fahrenheit option: unit and value as they leave over MQTT
+    String publishedUnit(const String& unit);
+    float publishedTemperature(float celsius);
+
     // Device class based on unit
     String deviceClassForUnit(const String& unit);
 
@@ -82,7 +78,4 @@ private:
         const BatBuffer& bat,
         const StatBuffer& stat
     );
-
-    // Logging helper
-    void logPublishFailure(const String& topic);
 };

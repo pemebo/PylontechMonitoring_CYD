@@ -78,7 +78,7 @@ void PyMqttHub::publishHubStacks(const ParsedHubData& hubData) {
 
             String topic = buildStackTopic(hubID, stackID);
 
-            StaticJsonDocument<256> doc;
+            JsonDocument doc;
             doc["AvgVolt"] = s.avgVoltage_mV / 1000.0f;
             doc["SumCurr"] = s.totalCurrent_mA / 1000.0f;
             doc["TempMax"] = s.temperature / 1000.0f;
@@ -102,7 +102,7 @@ void PyMqttHub::publishHubModules(const std::vector<BatteryModule>& modules) {
 
         String topic = buildModuleTopic(m.hub, m.stack, m.index);
 
-        StaticJsonDocument<512> doc;
+        JsonDocument doc;
         // Publish raw fields as-is; can be refined later
         for (const auto& f : m.fields.all()) {
             doc[f.name] = f.raw;
@@ -131,17 +131,17 @@ void PyMqttHub::publishHubDiscovery(const ParsedHubData& hubData) {
         String hubUid      = prefixId + "_hub" + String(hubID);
         String hubDiscTopic = "homeassistant/device_tracker/" + hubUid + "/config";
 
-        StaticJsonDocument<512> dev;
+        JsonDocument dev;
         dev["name"]    = prefix + " Hub " + String(hubID);
         dev["uniq_id"] = hubUid;
 
-        JsonObject devObj = dev.createNestedObject("dev");
+        JsonObject devObj = dev["dev"].to<JsonObject>();
         devObj["ids"]  = hubUid;
         devObj["name"] = prefix + " Hub " + String(hubID);
 
         String payload;
         serializeJson(dev, payload);
-        py_mqtt.publishDirect(hubDiscTopic, payload);
+        py_mqtt.publishDirect(hubDiscTopic, payload, true);
 
         // -------------------------------------------------
         // 2) STACK DISCOVERY PER HUB
@@ -153,18 +153,18 @@ void PyMqttHub::publishHubDiscovery(const ParsedHubData& hubData) {
             String stackDiscTopic = "homeassistant/sensor/" + stackUid + "/config";
             String stateTopic     = buildStackTopic(hubID, stackID);
 
-            StaticJsonDocument<512> doc;
+            JsonDocument doc;
             doc["name"]        = "Hub " + String(hubID) + " Stack " + String(stackID);
             doc["uniq_id"]     = stackUid;
             doc["state_topic"] = stateTopic;
 
-            JsonObject devObj2 = doc.createNestedObject("dev");
+            JsonObject devObj2 = doc["dev"].to<JsonObject>();
             devObj2["ids"]  = hubUid;
             devObj2["name"] = prefix + " Hub " + String(hubID);
 
             String payload2;
             serializeJson(doc, payload2);
-            py_mqtt.publishDirect(stackDiscTopic, payload2);
+            py_mqtt.publishDirect(stackDiscTopic, payload2, true);
         }
     }
 
@@ -182,19 +182,19 @@ void PyMqttHub::publishHubDiscovery(const ParsedHubData& hubData) {
         String discTopic  = buildDiscoveryTopic(modUid);
         String stateTopic = buildModuleTopic(hubID, stackID, m.index);
 
-        StaticJsonDocument<512> doc;
+        JsonDocument doc;
         doc["name"]        = "Hub " + String(hubID) +
                              " Stack " + String(stackID) +
                              " Module " + String(m.index);
         doc["uniq_id"]     = modUid;
         doc["state_topic"] = stateTopic;
 
-        JsonObject devObj = doc.createNestedObject("dev");
+        JsonObject devObj = doc["dev"].to<JsonObject>();
         devObj["ids"]  = sanitize(prefix) + "_hub" + String(hubID);
         devObj["name"] = prefix + " Hub " + String(hubID);
 
         String payload;
         serializeJson(doc, payload);
-        py_mqtt.publishDirect(discTopic, payload);
+        py_mqtt.publishDirect(discTopic, payload, true);
     }
 }

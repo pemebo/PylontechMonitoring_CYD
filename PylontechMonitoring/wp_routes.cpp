@@ -39,6 +39,8 @@ void registerRoutes() {
     apiPostAuth("/api/wifi", apiWifiPost);
     apiPostAuth("/api/wifi/enabled", apiWifiSetEnabled);
     apiGetAuth("/api/wifi/scan", apiWifiScan);
+    apiGetAuth("/api/ap", apiApGet);
+    apiPostAuth("/api/ap", apiApPost);
 
     apiGetAuth("/api/mqtt", apiMqttGet);
     apiPostAuth("/api/mqtt", apiMqttPost);
@@ -56,6 +58,10 @@ void registerRoutes() {
     apiGetAuth("/api/remote", apiRemoteGet);
     apiPostAuth("/api/remote", apiRemotePost);
 
+    apiGetAuth("/api/arduinoota", apiArduinoOtaGet);
+    apiPostAuth("/api/arduinoota", apiArduinoOtaPost);
+
+    apiGetAuth("/api/password", apiPasswordGet);
     server.on("/api/password", HTTP_POST, []() {
         if (!authOk()) return authFail();
         apiPasswordPost();

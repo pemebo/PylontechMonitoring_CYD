@@ -66,7 +66,7 @@
             'conn.save': 'Save',
             'conn.password': 'Password:',
             'conn.server': 'Server:',
-            'conn.server_heading': 'Server',
+            'conn.server_heading': 'Server in use',
 
             // ---- Settings page: WiFi -------------------------------------
             'conn.wifi': 'WiFi',
@@ -83,6 +83,11 @@
             'conn.wifi_disabling': 'WiFi is being disabled — this page will become unreachable.',
             'conn.wifi_enabled': 'WiFi enabled',
             'conn.wifi_enable_failed': 'Failed to enable WiFi',
+            'conn.ap_title': 'Access point (AP)',
+            'conn.ap_network': 'AP network:',
+            'conn.ap_protect': 'Protect the AP with a password',
+            'conn.ap_password_hint': '8 to 63 characters, without accents. Leave blank to keep the stored password.',
+            'conn.ap_restart_hint': 'If the AP is active, saving a change restarts it and you must reconnect.',
 
             // ---- Settings page: MQTT -------------------------------------
             'conn.mqtt': 'MQTT',
@@ -130,7 +135,8 @@
 
             // ---- Settings page: Config password --------------------------
             'conn.config_password': 'Config password',
-            'conn.password_hint': 'Max. 20 alphanumeric characters. Leave blank to keep the current password. Default: 12345.',
+            'conn.password_hint': '8 to 20 alphanumeric characters. Leave blank to keep the current password.',
+            'conn.password_default_warning': 'This device still uses the factory password, which is public. Change it in "Config password", at the end of this page.',
 
             // ---- Settings page: Language ---------------------------------
             'conn.language': 'Language',
@@ -138,15 +144,23 @@
 
             // ---- Settings page: server response mapping ------------------
             'conn.msg_connecting': 'Connecting…',
+            'conn.msg_ap_saved': 'Access point saved',
+            'conn.msg_ap_password_required': 'Enter a password for the AP',
+            'conn.msg_ap_password_format': 'The AP password must have 8 to 63 characters, without accents',
             'conn.msg_mqtt_saved': 'MQTT saved',
             'conn.msg_time_saved': 'Time saved',
-            'conn.msg_network_saved': 'Network saved',
+            'conn.msg_network_saved': 'Network saved. It applies after a restart or the next WiFi connection',
+            'conn.msg_ip_invalid': 'Invalid IP address',
+            'conn.msg_mask_invalid': 'Invalid subnet mask',
+            'conn.msg_gateway_invalid': 'The gateway must be another address of the same network',
+            'conn.msg_dns_invalid': 'Invalid DNS server',
             'conn.msg_password_saved': 'Password saved',
             'conn.msg_password_unchanged': 'Password unchanged',
             'conn.msg_restart_saved': 'Automatic restart saved',
             'conn.msg_missing_body': 'Missing body',
             'conn.msg_invalid_json': 'Invalid JSON',
             'conn.msg_ssid_missing': 'SSID missing',
+            'conn.msg_min_8': 'Min 8 characters',
             'conn.msg_max_20': 'Max 20 characters',
             'conn.msg_alnum': 'Only alphanumeric characters (A-Z a-z 0-9)',
             'conn.msg_time_format': 'Time must be in HH:MM format (00-23 / 00-59)',
@@ -158,7 +172,8 @@
             'conn.msg_remote_interval': 'Interval must be at least 10 seconds',
 
             // ---- Settings page: local validation -------------------------
-            'conn.err_password_charset': 'Max. 20 characters, only letters and numbers',
+            'conn.err_password_charset': '8 to 20 characters, only letters and numbers',
+            'conn.err_no_response': 'No response from the device. Reconnect and check whether the change was saved',
             'conn.err_time_format': 'Time must be in HH:MM format',
             'conn.err_days_range': 'Days must be between 1 and 365',
             'conn.err_remote_ip': 'Invalid remote server IP format',
@@ -335,6 +350,7 @@
             'bv.mqtt_col': 'MQTT',
             'bv.save': 'Save',
             'bv.msg_saved': 'PWR settings saved',
+            'bv.msg_interval_min': 'PWR query interval must be at least 10 seconds',
             'bv.msg_missing_body': 'Missing body',
             'bv.msg_invalid_json': 'Invalid JSON',
 
@@ -381,6 +397,7 @@
             'stat.unit': 'Unit',
             'stat.mqtt_col': 'MQTT',
             'stat.msg_saved': 'STAT settings saved',
+            'stat.msg_interval_min': 'STAT query interval must be at least 60 seconds',
             'stat.msg_missing_body': 'Missing body',
             'stat.msg_stale': 'Stale Statistics page: reload the UI (Ctrl+F5)',
             'stat.msg_invalid_json': 'Invalid JSON: ',
@@ -431,6 +448,12 @@
             'upd.current_version': 'Current firmware version:',
             'upd.select_file_html': 'Please select a <b>.bin</b> firmware file:',
             'upd.flash': 'Flash',
+            'upd.aota_title': 'Update from the Arduino IDE (ArduinoOTA)',
+            'upd.aota_enable': 'Allow updates from the Arduino IDE over WiFi',
+            'upd.aota_hint': 'Off by default. The Arduino IDE asks for a password: use the config password of this device. Turn it off when you finish.',
+            'upd.aota_on': 'ArduinoOTA enabled',
+            'upd.aota_off': 'ArduinoOTA disabled',
+            'upd.aota_error': 'Could not read or save this setting. Reload the page to see its current state',
             'upd.system_actions': 'System Actions',
             'upd.restart_esp': 'Restart ESP',
             'upd.wifi_reset': 'WiFi Reset',
@@ -447,6 +470,11 @@
             'upd.upload_progress': 'Upload: {p}%',
             'upd.update_success': 'Update successful! ESP is restarting...',
             'upd.error_prefix': 'Error: ',
+            'upd.err_bad_file': 'Wrong file. The name must contain "Pylontech" and end in .bin',
+            'upd.err_too_large': 'The file is too large',
+            'upd.err_too_small': 'The file is too small',
+            'upd.err_flash': 'The firmware could not be installed. The current one keeps running',
+            'upd.err_connection': 'The connection was lost during the upload',
             'upd.confirm_restart': 'The ESP will be restarted.',
             'upd.restarting': 'Restarting',
             'upd.confirm_wifi_reset': 'WiFi settings will be deleted. Continue?',
@@ -507,6 +535,8 @@
 
             // ---- Console page (pages_console) ----------------------------
             'con.title': 'Battery Console',
+            'con.waiting': 'Waiting for the response…',
+            'con.no_response': 'No response from the battery',
             'con.command': 'command:',
             'con.send': 'send',
             'con.prompt': 'pylon>',
@@ -579,7 +609,7 @@
             'conn.save': 'Guardar',
             'conn.password': 'Contraseña:',
             'conn.server': 'Servidor:',
-            'conn.server_heading': 'Servidor',
+            'conn.server_heading': 'Servidor en uso',
 
             // ---- Settings page: WiFi -------------------------------------
             'conn.wifi': 'WiFi',
@@ -596,6 +626,11 @@
             'conn.wifi_disabling': 'El WiFi se está desactivando — esta página dejará de ser accesible.',
             'conn.wifi_enabled': 'WiFi activado',
             'conn.wifi_enable_failed': 'No se pudo activar el WiFi',
+            'conn.ap_title': 'Punto de acceso (AP)',
+            'conn.ap_network': 'Red del AP:',
+            'conn.ap_protect': 'Proteger el AP con contraseña',
+            'conn.ap_password_hint': 'De 8 a 63 caracteres, sin acentos. Déjelo en blanco para mantener la contraseña guardada.',
+            'conn.ap_restart_hint': 'Si el AP está activo, al guardar un cambio se reinicia y tendrá que volver a conectarse.',
 
             // ---- Settings page: MQTT -------------------------------------
             'conn.mqtt': 'MQTT',
@@ -643,7 +678,8 @@
 
             // ---- Settings page: Config password --------------------------
             'conn.config_password': 'Contraseña de configuración',
-            'conn.password_hint': 'Máximo 20 caracteres alfanuméricos. Déjelo en blanco para mantener la contraseña actual. Predeterminado: 12345.',
+            'conn.password_hint': 'De 8 a 20 caracteres alfanuméricos. Déjelo en blanco para mantener la contraseña actual.',
+            'conn.password_default_warning': 'Este dispositivo sigue usando la contraseña de fábrica, que es pública. Cámbiela en «Contraseña de configuración», al final de esta página.',
 
             // ---- Settings page: Language ---------------------------------
             'conn.language': 'Idioma',
@@ -651,15 +687,23 @@
 
             // ---- Settings page: server response mapping ------------------
             'conn.msg_connecting': 'Conectando…',
+            'conn.msg_ap_saved': 'Punto de acceso guardado',
+            'conn.msg_ap_password_required': 'Introduzca una contraseña para el AP',
+            'conn.msg_ap_password_format': 'La contraseña del AP debe tener de 8 a 63 caracteres, sin acentos',
             'conn.msg_mqtt_saved': 'MQTT guardado',
             'conn.msg_time_saved': 'Hora guardada',
-            'conn.msg_network_saved': 'Red guardada',
+            'conn.msg_network_saved': 'Red guardada. Se aplica al reiniciar o en la próxima conexión WiFi',
+            'conn.msg_ip_invalid': 'Dirección IP no válida',
+            'conn.msg_mask_invalid': 'Máscara de subred no válida',
+            'conn.msg_gateway_invalid': 'La puerta de enlace debe ser otra dirección de la misma red',
+            'conn.msg_dns_invalid': 'Servidor DNS no válido',
             'conn.msg_password_saved': 'Contraseña guardada',
             'conn.msg_password_unchanged': 'Contraseña sin cambios',
             'conn.msg_restart_saved': 'Reinicio automático guardado',
             'conn.msg_missing_body': 'Falta el cuerpo de la solicitud',
             'conn.msg_invalid_json': 'JSON no válido',
             'conn.msg_ssid_missing': 'Falta el SSID',
+            'conn.msg_min_8': 'Mínimo 8 caracteres',
             'conn.msg_max_20': 'Máximo 20 caracteres',
             'conn.msg_alnum': 'Solo caracteres alfanuméricos (A-Z a-z 0-9)',
             'conn.msg_time_format': 'La hora debe tener el formato HH:MM (00-23 / 00-59)',
@@ -671,7 +715,8 @@
             'conn.msg_remote_interval': 'El intervalo debe ser de al menos 10 segundos',
 
             // ---- Settings page: local validation -------------------------
-            'conn.err_password_charset': 'Máximo 20 caracteres, solo letras y números',
+            'conn.err_password_charset': 'De 8 a 20 caracteres, solo letras y números',
+            'conn.err_no_response': 'El dispositivo no responde. Vuelva a conectarse y compruebe si el cambio se guardó',
             'conn.err_time_format': 'La hora debe tener el formato HH:MM',
             'conn.err_days_range': 'Los días deben estar entre 1 y 365',
             'conn.err_remote_ip': 'Formato de IP del servidor remoto no válido',
@@ -848,6 +893,7 @@
             'bv.mqtt_col': 'MQTT',
             'bv.save': 'Guardar',
             'bv.msg_saved': 'Configuración de PWR guardada',
+            'bv.msg_interval_min': 'El intervalo de consulta PWR debe ser de al menos 10 segundos',
             'bv.msg_missing_body': 'Falta el cuerpo de la solicitud',
             'bv.msg_invalid_json': 'JSON no válido',
 
@@ -894,6 +940,7 @@
             'stat.unit': 'Unidad',
             'stat.mqtt_col': 'MQTT',
             'stat.msg_saved': 'Configuración de STAT guardada',
+            'stat.msg_interval_min': 'El intervalo de consulta STAT debe ser de al menos 60 segundos',
             'stat.msg_missing_body': 'Falta el cuerpo de la solicitud',
             'stat.msg_stale': 'Página de estadísticas obsoleta: recargue la interfaz (Ctrl+F5)',
             'stat.msg_invalid_json': 'JSON no válido: ',
@@ -944,6 +991,12 @@
             'upd.current_version': 'Versión de firmware actual:',
             'upd.select_file_html': 'Seleccione un archivo de firmware <b>.bin</b>:',
             'upd.flash': 'Flashear',
+            'upd.aota_title': 'Actualización desde el IDE de Arduino (ArduinoOTA)',
+            'upd.aota_enable': 'Permitir actualizaciones desde el IDE de Arduino por WiFi',
+            'upd.aota_hint': 'Desactivado de forma predeterminada. El IDE de Arduino pide una contraseña: use la contraseña de configuración de este dispositivo. Desactívelo cuando termine.',
+            'upd.aota_on': 'ArduinoOTA activado',
+            'upd.aota_off': 'ArduinoOTA desactivado',
+            'upd.aota_error': 'No se pudo leer o guardar este ajuste. Recargue la página para ver su estado actual',
             'upd.system_actions': 'Acciones del sistema',
             'upd.restart_esp': 'Reiniciar ESP',
             'upd.wifi_reset': 'Restablecer WiFi',
@@ -960,6 +1013,11 @@
             'upd.upload_progress': 'Subida: {p}%',
             'upd.update_success': '¡Actualización correcta! El ESP se está reiniciando...',
             'upd.error_prefix': 'Error: ',
+            'upd.err_bad_file': 'Archivo incorrecto. El nombre debe contener "Pylontech" y terminar en .bin',
+            'upd.err_too_large': 'El archivo es demasiado grande',
+            'upd.err_too_small': 'El archivo es demasiado pequeño',
+            'upd.err_flash': 'No se pudo instalar el firmware. El actual sigue funcionando',
+            'upd.err_connection': 'Se perdió la conexión durante la subida',
             'upd.confirm_restart': 'El ESP se reiniciará.',
             'upd.restarting': 'Reiniciando',
             'upd.confirm_wifi_reset': 'Se eliminarán los ajustes de WiFi. ¿Continuar?',
@@ -1020,6 +1078,8 @@
 
             // ---- Console page (pages_console) ----------------------------
             'con.title': 'Consola de batería',
+            'con.waiting': 'Esperando respuesta…',
+            'con.no_response': 'Sin respuesta de la batería',
             'con.command': 'comando:',
             'con.send': 'enviar',
             'con.prompt': 'pylon>',
@@ -1168,12 +1228,22 @@
         return out;
     }
 
+    // Escape text before inserting it into an HTML string. Everything that is
+    // not a fixed text (battery, WiFi, file or user data) must go through it.
+    function escHtml(value) {
+        if (value === null || value === undefined) return '';
+        return String(value).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
     window.I18N = I18N;
     window.t = t;
     window.applyI18n = applyI18n;
     window.setLang = setLang;
     window.statusLabel = statusLabel;
     window.eventLabel = eventLabel;
+    window.escHtml = escHtml;
 
     // Reflect the resolved language on <html> immediately (the head script runs
     // before the body is parsed).

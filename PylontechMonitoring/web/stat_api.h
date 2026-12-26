@@ -84,7 +84,7 @@ static void handleApiStatValues() {
 
         const FieldConfig &f = config.battery.fieldsStat.at(pf.name);
 
-        DynamicJsonDocument doc(256);
+        JsonDocument doc;
         JsonObject o = doc.to<JsonObject>();
 
         o["name"]        = pf.name;
@@ -190,8 +190,14 @@ static void handleApiStatSet() {
         return;
     }
 
+    JsonVariant intervalValue = req["config"]["intervalStat"];
+    if (!intervalValue.isNull() && intervalValue.as<long>() < (long)MIN_INTERVAL_STAT_MS) {
+        server.send(400, "text/plain", "STAT query interval must be at least 60 seconds");
+        return;
+    }
+
     // CONFIG
-    config.battery.intervalStat = req["config"]["intervalStat"] | config.battery.intervalStat;
+    config.battery.intervalStat = intervalValue | config.battery.intervalStat;
     config.battery.enableStat   = req["config"]["enableStat"]   | config.battery.enableStat;
 
     // MQTT

@@ -615,10 +615,13 @@ bool PySdCard::writeCsvHeader(File& file, ExportType type) {
 
 String PySdCard::buildPwrRow(const BatteryModule& module, const String& datetime) const {
     String status = "";
-    for (const auto& h : health.modules) {
-        if (h.index == module.index) {
-            status = h.status;
-            break;
+    {
+        HealthLock lock(healthMutex);
+        for (const auto& h : health.modules) {
+            if (h.index == module.index) {
+                status = h.status;
+                break;
+            }
         }
     }
 

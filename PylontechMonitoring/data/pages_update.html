@@ -16,6 +16,17 @@
     <div id="status"></div>
 </div>
 
+<h3 data-i18n="upd.aota_title">Update from the Arduino IDE (ArduinoOTA)</h3>
+
+<div class="box">
+    <label>
+        <input type="checkbox" id="aota_enabled" onchange="aotaSave()" disabled>
+        <span data-i18n="upd.aota_enable">Allow updates from the Arduino IDE over WiFi</span>
+    </label>
+    <p><small data-i18n="upd.aota_hint">Off by default. The Arduino IDE asks for a password: use the config password of this device. Turn it off when you finish.</small></p>
+    <div id="aota_msg"></div>
+</div>
+
 <h3 data-i18n="upd.system_actions">System Actions</h3>
 
 <div class="box">
@@ -95,6 +106,11 @@ fetch("/api/version")
 // ------------------------------------------------------------
 // OTA Upload (multipart/form-data!)
 // ------------------------------------------------------------
+function uploadFailed(reason) {
+    document.getElementById("prog").style.display = "none";
+    document.getElementById("status").innerText = t("upd.error_prefix") + reason;
+}
+
 function upload() {
     let file = document.getElementById("fw").files[0];
     if (!file) {
@@ -133,12 +149,62 @@ function upload() {
                 location.reload();
             }, 5000);
         } else {
-            status.innerText = t("upd.error_prefix") + xhr.responseText;
+            const key = {
+                "Invalid file (.bin + 'Pylontech' required)": "upd.err_bad_file",
+                "Firmware file too large": "upd.err_too_large",
+                "Firmware file too small": "upd.err_too_small",
+                "OTA error": "upd.err_flash"
+            }[xhr.responseText];
+            if (xhr.status === 401) uploadFailed(t("layout.auth_required"));
+            else uploadFailed(key ? t(key) : xhr.responseText);
         }
     };
 
+    xhr.onerror = () => uploadFailed(t("upd.err_connection"));
+
     xhr.send(formData);
 }
+
+// ---------------------------------------------
+// ArduinoOTA switch
+// ---------------------------------------------
+function aotaRequest(options, savedMsg) {
+    fetch("/api/arduinoota", options)
+        .then(r => {
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+        })
+        .then(j => aotaShow(j.enabled === true, savedMsg ? (j.enabled ? "upd.aota_on" : "upd.aota_off") : "", false))
+        .catch(() => aotaShow(null, "upd.aota_error", true));
+}
+
+// enabled === null: state unknown, so the switch stays locked.
+function aotaShow(enabled, msgKey, isError) {
+    const box = document.getElementById("aota_enabled");
+    const msg = document.getElementById("aota_msg");
+    if (!box || !msg) return;   // the user left the page
+
+    if (enabled !== null) box.checked = enabled;
+    box.disabled = (enabled === null);
+    box.indeterminate = (enabled === null);
+    msg.style.color = isError ? "#ff4444" : "#00cc66";
+    msg.textContent = msgKey ? t(msgKey) : "";
+}
+
+function aotaSave() {
+    const box = document.getElementById("aota_enabled");
+    const enabled = box.checked;
+    box.disabled = true;
+    document.getElementById("aota_msg").textContent = "";
+
+    aotaRequest({
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: enabled })
+    }, true);
+}
+
+aotaRequest(undefined, false);
 
 // ---------------------------------------------
 // ESP Restart

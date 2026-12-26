@@ -107,11 +107,11 @@ function batLoad() {
                 // Render table
                 let row = document.createElement("tr");
                 row.innerHTML = `
-                    <td>${name}</td>
-                    <td><input id="disp_${name}" value="${display}"></td>
-                    <td>${raw}</td>
+                    <td>${escHtml(name)}</td>
+                    <td><input id="disp_${escHtml(name)}" value="${escHtml(display)}"></td>
+                    <td>${escHtml(raw)}</td>
                     <td>
-                        <select id="fac_${name}">
+                        <select id="fac_${escHtml(name)}">
                             <option value="0.0001">0.0001</option>
                             <option value="0.001">0.001</option>
                             <option value="0.01">0.01</option>
@@ -123,7 +123,7 @@ function batLoad() {
                         </select>
                     </td>
                     <td>
-                        <select id="unit_${name}">
+                        <select id="unit_${escHtml(name)}">
                             <option value=""></option>
                             <option value="V">V</option>
                             <option value="A">A</option>
@@ -133,7 +133,7 @@ function batLoad() {
                             <option value="timestamp">timestamp</option>
                         </select>
                     </td>
-                    <td><input type="checkbox" id="mqtt_${name}"></td>
+                    <td><input type="checkbox" id="mqtt_${escHtml(name)}"></td>
                 `;
 
                 table.appendChild(row);

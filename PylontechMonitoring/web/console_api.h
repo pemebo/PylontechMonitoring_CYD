@@ -9,11 +9,10 @@ extern PyScheduler py_scheduler;
 
 inline void registerConsoleAPI() {
 
-    apiGetAuth("/req", []() {
+    apiPostAuth("/req", []() {
         String command = server.arg("code");
-        String validationCommand = command;
-        validationCommand.trim();
-        if (validationCommand.length() == 0) {
+        command.trim();
+        if (command.length() == 0) {
             return apiError(400, F("Command cannot be empty"));
         }
 
@@ -23,6 +22,7 @@ inline void registerConsoleAPI() {
             return apiError(409, F("Battery commands are disabled in client mode"));
         }
 
+        py_uart.expectResponse(command);
         py_scheduler.enqueue(command);
         apiText("OK");
     });
@@ -31,12 +31,14 @@ inline void registerConsoleAPI() {
         if (config.remote.clientMode)
             return apiError(409, F("Console is disabled in client mode"));
 
-        unsigned long start = millis();
-        while (!py_uart.hasFrame()) {
-            if (millis() - start > 2000)
-                return apiText("TIMEOUT");
-            vTaskDelay(1);
-        }
-        apiText(py_uart.getFrame());
+        if (!server.hasArg("cmd"))
+            return apiText(py_uart.getLastRawFrame());
+
+        // Never wait here: this task also runs the display, MQTT and WiFi
+        String response;
+        if (py_uart.takeResponse(server.arg("cmd"), response))
+            apiText(response);
+        else
+            server.send(204, "text/plain", "");
     });
 }

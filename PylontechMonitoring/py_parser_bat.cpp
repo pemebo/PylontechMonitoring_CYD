@@ -1,5 +1,6 @@
 #include "py_parser_bat.h"
 #include "py_log.h"
+#include "py_text.h"
 #include "py_uart.h"
 #include <utility>   // std::move — avoid deep-copy heap churn (bad_alloc fix)
 
@@ -7,29 +8,6 @@ extern PyUart py_uart;
 
 // Global BAT data (for Web UI)
 std::vector<BatData> lastParsedBatCells;
-
-// ---------------------------------------------------------
-// Helper: trim whitespace
-// ---------------------------------------------------------
-static String trimWS(const String& s) {
-    String r = s;
-    r.trim();
-    return r;
-}
-
-// ---------------------------------------------------------
-// Helper: true when the token is a plain integer (optional leading '-').
-// An empty, sign-only or non-numeric value is treated as "absent", never
-// out-of-range. A lone "-" (placeholder) must be absent, not the number 0.
-// ---------------------------------------------------------
-static bool isIntegerToken(const String& s) {
-    size_t start = (s.length() > 0 && s[0] == '-') ? 1 : 0;
-    if (start >= s.length()) return false;   // empty or lone sign, no digits
-    for (size_t i = start; i < s.length(); i++) {
-        if (!isDigit(s[i])) return false;
-    }
-    return true;
-}
 
 // ---------------------------------------------------------
 // Split columns by 2+ spaces
@@ -164,6 +142,7 @@ ParseResult parseBatFrame(int /*moduleIndex*/,
     // 6) Parse cell rows
     // ---------------------------------------------------------
     lastParsedBatCells.reserve(lines.size());
+    int previousCell = -1;
     for (int row = 1; row < (int)lines.size(); row++) {
         const String& line = lines[row];
 
@@ -177,7 +156,8 @@ ParseResult parseBatFrame(int /*moduleIndex*/,
         if (firstToken.length() == 0)
             continue;
 
-        if (!isDigit(firstToken[0])) {
+        bool isRow = isDigit(firstToken[0]);
+        if (!isRow && !isRowRemainder(firstToken)) {
             break; // end of data
         }
 
@@ -185,6 +165,25 @@ ParseResult parseBatFrame(int /*moduleIndex*/,
         if (cols.empty()) continue;
 
         size_t count = min(header.size(), cols.size());
+
+        // Lost bytes mix two rows: a cell number is skipped, the columns do not
+        // match or a state is broken. Only the last column, BAL (one letter), can
+        // be blank, so a shorter row that ends in one letter lost another column.
+        int  cellNumber = firstToken.toInt();
+        bool blankLast  = header.back() == "BAL" && cols.size() + 1 == header.size() &&
+                          cols.back().length() > 1;
+        bool damaged    = !isRow || (previousCell >= 0 && cellNumber != previousCell + 1) ||
+                          (cols.size() != header.size() && !blankLast);
+        previousCell    = cellNumber;
+        for (size_t c = 0; c < count && !damaged; c++) {
+            damaged = header[c].endsWith("State") && isBrokenState(cols[c]);
+        }
+        if (damaged) {
+            Log(LOG_WARN, "BAT parser: incomplete frame dropped for module " + String(moduleIdx) +
+                          " (line " + String(row) + ")");
+            lastParsedBatCells.clear();
+            return PARSE_FAIL;
+        }
 
         BatData cell;
         cell.cellIndex = row - 1;
@@ -250,7 +249,7 @@ ParseResult parseBatFrame(int /*moduleIndex*/,
     target->cells = std::move(lastParsedBatCells);
 
     batUseA = !batUseA;
-    batFrameSeq++;
+    batFrameSeq = batFrameSeq + 1;
 
 
     Log(LOG_INFO, "BAT parser: parsed " + String(nCells) +

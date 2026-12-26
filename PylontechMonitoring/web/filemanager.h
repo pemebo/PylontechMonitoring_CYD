@@ -46,37 +46,54 @@ function load() {
     fetch('/fm/list?path=' + encodeURIComponent(currentPath))
     .then(r => r.json())
     .then(list => {
-        // Generate breadcrumb
-        let breadHtml = '<div style="margin-bottom:10px;">';
-        let parts = parsePath(currentPath);
-        let pathParts = ["/"];
-
-        parts.forEach((part, idx) => {
-            pathParts.push(part);
-            breadHtml += `<a href="/filemanager?path=${encodeURIComponent(pathParts.join('/'))}">${part}</a>`;
-            if (idx < parts.length - 1) breadHtml += '/';
+        // File names are data: build the nodes, never an HTML string.
+        let bread = [link("/", pageUrl("/"))];
+        let path = "";
+        parsePath(currentPath).forEach(part => {
+            path += "/" + part;
+            bread.push(" ", link(part + "/", pageUrl(path)));
         });
-        breadHtml += '</div>';
-        document.getElementById("breadcrumb").innerHTML = breadHtml;
+        document.getElementById("breadcrumb").replaceChildren(...bread);
 
-        // Generate table
-        let html = "<tr><th>Name</th><th>Size</th><th>Action</th></tr>";
-        list.forEach(f => {
-            let dirLink = f.type === "dir" ? `<a href="/filemanager?path=${encodeURIComponent(f.name)}">/${f.name}</a>` : f.name;
-            let downloadLink = f.type === "file" ? `<a href="/fm/download?file=${encodeURIComponent(f.name)}">Download</a>` : '';
-            let deleteLink = `<a href="#" onclick="del('${f.name}')">Delete</a>`;
-
-            html += `<tr>
-                <td>${dirLink}</td>
-                <td>${f.size} bytes</td>
-                <td>
-                    ${downloadLink}
-                    ${deleteLink}
-                </td>
-            </tr>`;
+        let head = document.createElement("tr");
+        ["Name", "Size", "Action"].forEach(text => {
+            let th = document.createElement("th");
+            th.textContent = text;
+            head.append(th);
         });
-        document.getElementById("tbl").innerHTML = html;
+        document.getElementById("tbl").replaceChildren(head, ...list.map(f => fileRow(currentPath, f)));
     });
+}
+
+function pageUrl(path) {
+    return "/filemanager?path=" + encodeURIComponent(path);
+}
+
+function link(text, href) {
+    let a = document.createElement("a");
+    a.href = href;
+    a.textContent = text;
+    return a;
+}
+
+function fileRow(currentPath, f) {
+    let fullPath = (currentPath === "/" ? "/" : currentPath + "/") + f.name;
+
+    let row = document.createElement("tr");
+    row.insertCell().append(f.type === "dir" ? link("/" + f.name, pageUrl(fullPath)) : f.name);
+    row.insertCell().textContent = f.size + " bytes";
+
+    let actions = row.insertCell();
+    if (f.type === "file")
+        actions.append(link("Download", "/fm/download?file=" + encodeURIComponent(fullPath)), " ");
+
+    let remove = link("Delete", "#");
+    remove.addEventListener("click", e => {
+        e.preventDefault();
+        del(fullPath);
+    });
+    actions.append(remove);
+    return row;
 }
 
 async function upload() {
@@ -124,7 +141,7 @@ async function upload() {
 }
 
 function del(name) {
-    fetch("/fm/delete?file=" + encodeURIComponent(name))
+    fetch("/fm/delete?file=" + encodeURIComponent(name), { method: "POST" })
     .then(() => load());
 }
 

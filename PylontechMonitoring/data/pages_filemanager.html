@@ -49,40 +49,56 @@ function load() {
     .then(list => {
         if (!Array.isArray(list)) return;
 
-        // Generate breadcrumb
-        let breadHtml = '<div style="margin-bottom:10px;">';
+        // Names are only ever set as text, never as HTML or inside an
+        // inline handler.
         let parts = parsePath(currentPath);
-        let pathParts = ["/"];
-
+        let bread = document.createElement("div");
+        bread.style.marginBottom = "10px";
         parts.forEach((part, idx) => {
-            pathParts.push(part);
-            breadHtml += `<a href="#" onclick="navigate('${pathParts.join('/')}'); return false;">${part}</a>`;
-            if (idx < parts.length - 1) breadHtml += '/';
+            if (idx > 0) bread.append("/");
+            bread.append(actionLink(part, () => navigate("/" + parts.slice(0, idx + 1).join("/"))));
         });
-        breadHtml += '</div>';
-        document.getElementById("breadcrumb").innerHTML = breadHtml;
+        document.getElementById("breadcrumb").replaceChildren(bread);
 
-        // Generate table
-        let html = `<tr><th>${t("fm.col_name")}</th><th>${t("fm.col_size")}</th><th>${t("fm.col_action")}</th></tr>`;
-        list.forEach(f => {
-            // Address the entry by its full path so the server can tell an SD
-            // file from a SPIFFS file, and so entries in sub-directories work.
-            let fullPath = (currentPath === "/" ? "/" : currentPath + "/") + f.name;
-            let dirLink = f.type === "dir" ? `<a href="#" onclick="navigate('${fullPath}'); return false;">/${f.name}</a>` : f.name;
-            let downloadLink = f.type === "file" ? `<a href="/fm/download?file=${encodeURIComponent(fullPath)}">${t("fm.download")}</a>` : '';
-            let deleteLink = `<a href="#" onclick="del('${fullPath}')">${t("fm.delete")}</a>`;
-
-            html += `<tr>
-                <td>${dirLink}</td>
-                <td>${f.size}${t("fm.bytes")}</td>
-                <td>
-                    ${downloadLink}
-                    ${deleteLink}
-                </td>
-            </tr>`;
+        let head = document.createElement("tr");
+        ["fm.col_name", "fm.col_size", "fm.col_action"].forEach(key => {
+            let th = document.createElement("th");
+            th.textContent = t(key);
+            head.append(th);
         });
-        document.getElementById("tbl").innerHTML = html;
+        document.getElementById("tbl").replaceChildren(head, ...list.map(f => fileRow(currentPath, f)));
     });
+}
+
+function actionLink(text, action) {
+    let a = document.createElement("a");
+    a.href = "#";
+    a.textContent = text;
+    a.addEventListener("click", e => {
+        e.preventDefault();
+        action();
+    });
+    return a;
+}
+
+function fileRow(currentPath, f) {
+    // Address the entry by its full path so the server can tell an SD
+    // file from a SPIFFS file, and so entries in sub-directories work.
+    let fullPath = (currentPath === "/" ? "/" : currentPath + "/") + f.name;
+
+    let row = document.createElement("tr");
+    row.insertCell().append(f.type === "dir" ? actionLink("/" + f.name, () => navigate(fullPath)) : f.name);
+    row.insertCell().textContent = f.size + t("fm.bytes");
+
+    let actions = row.insertCell();
+    if (f.type === "file") {
+        let dl = document.createElement("a");
+        dl.href = "/fm/download?file=" + encodeURIComponent(fullPath);
+        dl.textContent = t("fm.download");
+        actions.append(dl, " ");
+    }
+    actions.append(actionLink(t("fm.delete"), () => del(fullPath)));
+    return row;
 }
 
 async function upload() {
@@ -133,14 +149,14 @@ async function upload() {
 }
 
 function del(name) {
-    fetch("/fm/delete?file=" + encodeURIComponent(name))
+    fetch("/fm/delete?file=" + encodeURIComponent(name), { method: "POST" })
     .then(() => load());
 }
 
 function delAll() {
     if (!confirm(t("fm.confirm_delete_all").replace("{path}", navPath))) return;
 
-    fetch("/fm/deleteall?path=" + encodeURIComponent(navPath))
+    fetch("/fm/deleteall?path=" + encodeURIComponent(navPath), { method: "POST" })
     .then(r => {
         if (!r.ok) throw new Error(r.status);
         return r.json();

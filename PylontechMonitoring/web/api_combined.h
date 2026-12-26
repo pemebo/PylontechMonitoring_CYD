@@ -184,16 +184,29 @@ inline void registerCombinedAPI() {
 
         // Health
         sendChunk(F("\"health\":{"));
-        sendChunk("\"status\":\"" + health.strongestMessage + "\",");
-        sendChunk("\"color\":\"" + health.color + "\",");
-        sendChunk("\"cellMin\":" + String(health.stackCellMin) + ",");
-        sendChunk("\"cellMax\":" + String(health.stackCellMax) + ",");
-        sendChunk("\"cellDiff\":" + String(health.stackCellDiff) + ",");
+        String healthStatus, healthColor;
+        float cellMin, cellMax, cellDiff, maxCellDiff;
+        int healthEvents;
+        {
+            HealthLock lock(healthMutex);
+            healthStatus = health.strongestMessage;
+            healthColor  = health.color;
+            cellMin      = health.stackCellMin;
+            cellMax      = health.stackCellMax;
+            cellDiff     = health.stackCellDiff;
+            maxCellDiff  = health.stackCellDiffMax;
+            healthEvents = (int)health.events.size();
+        }
+        sendChunk("\"status\":\"" + healthStatus + "\",");
+        sendChunk("\"color\":\"" + healthColor + "\",");
+        sendChunk("\"cellMin\":" + String(cellMin) + ",");
+        sendChunk("\"cellMax\":" + String(cellMax) + ",");
+        sendChunk("\"cellDiff\":" + String(cellDiff) + ",");
         // Millivolt precision: per-module deltas are usually a few mV, and the
         // default 2-decimal String() would truncate 1 mV to "0.00".
-        sendChunk("\"maxCellDiff\":" + String(health.stackCellDiffMax, 3) + ",");
+        sendChunk("\"maxCellDiff\":" + String(maxCellDiff, 3) + ",");
         sendChunk("\"soh\":" + averageSoh());
-        sendChunk(",\"events\":" + String((int)health.events.size()));
+        sendChunk(",\"events\":" + String(healthEvents));
         sendChunk(F("},"));
 
         // SD Card
@@ -288,23 +301,21 @@ inline void registerCombinedAPI() {
             String type = entry.isDirectory() ? "dir" : "file";
             long size = entry.isDirectory() ? 0 : entry.size();
 
-            server.sendContent("{\"name\":\"");
-            server.sendContent(entry.name());
-            server.sendContent("\",\"size\":");
-            server.sendContent(String(size));
-            server.sendContent(",\"type\":\"");
-            server.sendContent(type);
-            server.sendContent("\"");
-
+            // Serialized, not concatenated: a quote in a name must not break
+            // the whole list.
+            JsonDocument item;
+            item["name"] = entry.name();
+            item["size"] = size;
+            item["type"] = type;
             if (type == "dir") {
-                server.sendContent(",\"link\":\"/fm/list?path=");
-                server.sendContent(path);
-                if (!path.endsWith("/")) server.sendContent("/");
-                server.sendContent(entry.name());
-                server.sendContent("\"");
+                String link = "/fm/list?path=" + path;
+                if (!path.endsWith("/")) link += "/";
+                item["link"] = link + entry.name();
             }
 
-            server.sendContent("}");
+            String json;
+            serializeJson(item, json);
+            server.sendContent(json);
 
             entry = dir.openNextFile();
         }
@@ -377,7 +388,7 @@ inline void registerCombinedAPI() {
     });
 
     // Delete a file from SD or SPIFFS, using the same volume rule as /fm/list.
-    apiGetAuth("/fm/delete", []() {
+    apiPostAuth("/fm/delete", []() {
         if (!server.hasArg("file"))
             return apiError(400, F("Missing file"));
 
@@ -417,7 +428,7 @@ inline void registerCombinedAPI() {
     // The names are collected before anything is removed: removing an entry
     // while an openNextFile() iteration is in flight can invalidate the
     // directory handle. Only files are collected; directories are skipped.
-    apiGetAuth("/fm/deleteall", []() {
+    apiPostAuth("/fm/deleteall", []() {
         bool   hasPath = server.hasArg("path");
         String path    = hasPath ? server.arg("path") : "/";
         path.trim();
@@ -485,7 +496,7 @@ inline void registerCombinedAPI() {
     static int fmUploadStatus = 200;
     server.on("/fm/upload", HTTP_POST,
         []() {
-            if (!authOk()) return apiError(401, F("Unauthorized"));
+            if (!authOk()) return authFail();
             if (fmUploadStatus != 200) {
                 const char *msg = (fmUploadStatus == 400) ? "Invalid path"
                                 : (fmUploadStatus == 409) ? "SD card functionality is disabled in client mode"
@@ -496,15 +507,16 @@ inline void registerCombinedAPI() {
             apiText(F("OK"));
         },
         []() {
+            if (!isMultipartRequest()) return;
             HTTPUpload &u = server.upload();
             static File f;
 
             if (u.status == UPLOAD_FILE_START) {
                 fmUploadStatus = 200;
-                if (!authOk()) {
-                    server.send(401, F("text/plain"), F("Unauthorized"));
-                    return;
-                }
+                // An interrupted upload can leave its file open. Close it first,
+                // or a rejected request would write to it.
+                if (f) f.close();
+                if (!authOk()) return;   // the final handler answers
                 String dir = server.hasArg("path") ? server.arg("path") : "";
                 FmTarget t;
                 if (!resolveFmTarget(u.filename, dir, t)) { fmUploadStatus = 400; return; }
@@ -533,7 +545,7 @@ inline void registerCombinedAPI() {
     // ---------------------------------------------------------
     // 3) Runtime API
     // ---------------------------------------------------------
-    apiGet("/api/log", []() {
+    apiGetAuth("/api/log", []() {
         // Reused snapshot: the WebServer writes the body after the handler
         // returns, so copy the live buffer under the log mutex into one
         // persistent String (no fresh 8KB allocation per poll).
@@ -544,8 +556,8 @@ inline void registerCombinedAPI() {
         apiText(logSnapshot);
     });
 
-    apiGet("/api/log/level", []() {
-        StaticJsonDocument<128> doc;
+    apiGetAuth("/api/log/level", []() {
+        JsonDocument doc;
         doc["info"]  = config.logInfo;
         doc["warn"]  = config.logWarn;
         doc["error"] = config.logError;
@@ -560,7 +572,7 @@ inline void registerCombinedAPI() {
         if (!server.hasArg("plain"))
             return apiError(400, F("Missing body"));
 
-        StaticJsonDocument<128> req;
+        JsonDocument req;
         if (deserializeJson(req, server.arg("plain")))
             return apiError(400, F("Invalid JSON"));
 

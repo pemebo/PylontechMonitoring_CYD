@@ -1,5 +1,3 @@
-#pragma once
-
 #include "py_log.h"
 #include "config.h"
 #include "py_parser_pwr.h"
@@ -18,8 +16,6 @@
    and a discovery state machine to ensure stable MQTT output.
 --------------------------------------------------------------------------- */
 
-// Queue from main application (Task 1 → Task 2)
-extern QueueHandle_t mqttQueue;
 static PyMqttHub py_mqtt_hub;
 
 // Parser state flags
@@ -50,9 +46,31 @@ static size_t discPwrIndex   = 0;
 static size_t discBatModule  = 0;
 static size_t discStatModule = 0;
 
-// Reconnect timers
-static unsigned long lastReconnectAttempt = 0;
+// A connection attempt stops Task 2 (display and web), so it is short and an
+// unreachable broker is retried less and less often.
+static const uint32_t CONNECT_TIMEOUT_MS = 1000;
+static const uint16_t REPLY_TIMEOUT_S    = 3;     // below the 5 s task watchdog: the library waits without yielding
+static const unsigned long RETRY_WAIT_MS[] = {10000, 30000, 60000};
+static const unsigned long RECONNECT_WAIT_MS = 3000;   // after losing a working connection
+
+static unsigned long lastReconnectAttempt = 0;    // end of the last attempt
+static unsigned long reconnectWait        = 0;    // 0 = try now
+static uint8_t       failedAttempts       = 0;
 static unsigned long wifiConnectedSince   = 0;
+
+static String connectedSettings;       // settings of the last connection, empty if none
+static bool   discoverySent = false;
+
+static void retryNow() {
+    reconnectWait  = 0;
+    failedAttempts = 0;
+}
+
+static String brokerSettings() {
+    const String sep = "\n";
+    return config.mqtt.server + sep + String(config.mqtt.port) + sep + config.mqtt.user +
+           sep + config.mqtt.pass + sep + config.mqtt.prefix;
+}
 
 // MQTT instance
 PyMqtt py_mqtt;
@@ -60,7 +78,7 @@ PyMqtt py_mqtt;
 int PyMqtt::precisionForUnit(const String& unit) {
     if (unit == "V")  return 3;
     if (unit == "A")  return 3;
-    if (unit == "°C") return 1;
+    if (unit == "°C" || unit == "°F") return 1;
     if (unit == "Ah") return 2;
     if (unit == "%")  return 0;
     return 0;
@@ -72,9 +90,9 @@ bool PyMqtt::precisionDiffersFromDefault(const String& unit) {
     return desired != 0;
 }
 
-bool PyMqtt::publishDirect(const String& topic, const String& payload) {
+bool PyMqtt::publishDirect(const String& topic, const String& payload, bool retain) {
     if (config.remote.clientMode || !enabled || !mqttClient.connected()) return false;
-    return mqttClient.publish(topic.c_str(), payload.c_str());
+    return mqttClient.publish(topic.c_str(), payload.c_str(), retain);
 }
 
 
@@ -106,6 +124,17 @@ void PyMqtt::begin() {
         return;
     }
 
+    // New settings: leave the old broker and announce everything again
+    if (connectedSettings.length() > 0 && connectedSettings != brokerSettings()) {
+        if (mqttClient.connected()) mqttClient.disconnect();
+        connectedSettings = "";
+        if (discoverySent)
+            discoveryPwrNeeded = discoveryBatNeeded = discoveryStatNeeded = true;
+    }
+    retryNow();
+
+    wifiClient.setConnectionTimeout(CONNECT_TIMEOUT_MS);
+    mqttClient.setSocketTimeout(REPLY_TIMEOUT_S);
     mqttClient.setServer(config.mqtt.server.c_str(), config.mqtt.port);
     mqttClient.setBufferSize(2048);
 
@@ -120,19 +149,12 @@ void PyMqtt::begin() {
 /* ---------------------------------------------------------------------------
    CONNECT
    ---------------------------------------------------------------------------
-   Attempts to connect to the MQTT broker. Connection is delayed until WiFi
-   has been stable for at least 10 seconds to avoid rapid reconnect loops.
+   Attempts to connect to the MQTT broker and sets the wait until the next
+   attempt. loop() calls it once WiFi has been stable for 10 seconds.
 --------------------------------------------------------------------------- */
 bool PyMqtt::connect() {
     if (!enabled) return false;
     if (WiFi.status() != WL_CONNECTED) return false;
-
-    if (wifiConnectedSince == 0)
-        wifiConnectedSince = millis();
-
-    // Wait 10 seconds after WiFi connects
-    if (millis() - wifiConnectedSince < 10000)
-        return false;
 
     String clientId = "PylontechMonitor-" + String((uint32_t)ESP.getEfuseMac());
 
@@ -142,22 +164,21 @@ bool PyMqtt::connect() {
         config.mqtt.pass.c_str()
     );
 
-    if (ok)
+    lastReconnectAttempt = millis();
+
+    if (ok) {
+        failedAttempts    = 0;
+        reconnectWait     = RECONNECT_WAIT_MS;
+        connectedSettings = brokerSettings();
         logInfo("MQTT connected as " + clientId);
-    else
-        logWarn("MQTT connection failed");
+    } else {
+        const uint8_t last = sizeof(RETRY_WAIT_MS) / sizeof(RETRY_WAIT_MS[0]) - 1;
+        reconnectWait = RETRY_WAIT_MS[failedAttempts < last ? failedAttempts : last];
+        if (failedAttempts < last) failedAttempts++;
+        logWarn("MQTT connection failed, next attempt in " + String(reconnectWait / 1000) + " s");
+    }
 
     return ok;
-}
-
-/* ---------------------------------------------------------------------------
-   RAW PUBLISH (Task 1 → Task 2)
-   ---------------------------------------------------------------------------
-   Publishes raw messages from the queue. Used for low-level or custom topics.
---------------------------------------------------------------------------- */
-bool PyMqtt::publishRaw(const String& topic, const String& payload) {
-    if (config.remote.clientMode || !enabled || !mqttClient.connected()) return false;
-    return mqttClient.publish(topic.c_str(), payload.c_str());
 }
 
 /* ---------------------------------------------------------------------------
@@ -165,7 +186,6 @@ bool PyMqtt::publishRaw(const String& topic, const String& payload) {
    ---------------------------------------------------------------------------
    Main MQTT loop:
    - Handles reconnects
-   - Processes queue messages
    - Publishes PWR/BAT/STAT data
    - Runs discovery state machine
 --------------------------------------------------------------------------- */
@@ -196,15 +216,16 @@ void PyMqtt::loop() {
     // WiFi check
     if (WiFi.status() != WL_CONNECTED) {
         wifiConnectedSince = 0;
+        retryNow();
         return;
     }
+    if (wifiConnectedSince == 0) wifiConnectedSince = millis();
 
-    // MQTT reconnect
+    // MQTT reconnect, 10 seconds after WiFi connects at the earliest
     if (!mqttClient.connected()) {
-        if (millis() - lastReconnectAttempt > 3000) {
-            lastReconnectAttempt = millis();
+        if (millis() - wifiConnectedSince >= 10000 &&
+            millis() - lastReconnectAttempt >= reconnectWait)
             connect();
-        }
         return;
     }
 
@@ -217,18 +238,11 @@ void PyMqtt::loop() {
 
         discoveryPhase = DISC_STACK;
         discoveryActive = true;
+        discoverySent = true;
 
         discoveryPwrNeeded  = false;
         discoveryBatNeeded  = false;
         discoveryStatNeeded = false;
-    }
-
-    // ---------------------------------------------------------
-    // RAW QUEUE
-    // ---------------------------------------------------------
-    MqttMessage msg;
-    while (xQueueReceive(mqttQueue, &msg, 0) == pdTRUE) {
-        publishRaw(String(msg.topic), String(msg.payload));
     }
 
     // ---------------------------------------------------------
@@ -299,7 +313,9 @@ void PyMqtt::handleDiscoveryStep(
     // HUB DISCOVERY OVERRIDE
     // ---------------------------------------------------------
     if (g_batteryMode == BatteryMode::HUB) {
-        // Run Hub discovery once
+        // Only when requested: this runs on every pass of the loop
+        if (discoveryPhase == DISC_IDLE || discoveryPhase == DISC_DONE) return;
+
         py_mqtt_hub.publishHubDiscovery(lastParsedHub);
 
         // Mark discovery as finished
@@ -428,10 +444,24 @@ static String sanitizeId(const String& in) {
 int PyMqtt::decimalsForUnit(const String& unit) {
     if (unit == "V")  return 3;   // voltage
     if (unit == "A")  return 3;   // current
-    if (unit == "°C") return 1;   // temperature
+    if (unit == "°C" || unit == "°F") return 1;   // temperature
     if (unit == "%")  return 0;   // percentage
     if (unit == "Ah") return 3;   // capacity
     return 0;                     // default
+}
+
+/* ---------------------------------------------------------------------------
+   FAHRENHEIT OPTION
+   ---------------------------------------------------------------------------
+   Values and discovery must agree: convert and label only through these two.
+--------------------------------------------------------------------------- */
+String PyMqtt::publishedUnit(const String& unit) {
+    return (unit == "°C" && config.battery.useFahrenheit) ? String("°F") : unit;
+}
+
+float PyMqtt::publishedTemperature(float celsius) {
+    if (!config.battery.useFahrenheit) return celsius;
+    return roundf((celsius * 1.8f + 32.0f) * 10.0f) / 10.0f;
 }
 
 /* ---------------------------------------------------------------------------
@@ -440,7 +470,7 @@ int PyMqtt::decimalsForUnit(const String& unit) {
 String PyMqtt::deviceClassForUnit(const String& unit) {
     if (unit == "V")  return "voltage";
     if (unit == "A")  return "current";
-    if (unit == "°C") return "temperature";
+    if (unit == "°C" || unit == "°F") return "temperature";
     if (unit == "%")  return "battery";
     return "";
 }
@@ -470,22 +500,21 @@ String PyMqtt::computeValue(const String& raw, const FieldConfig& fc) {
     }
 
 
-    // Fahrenheit conversion if enabled
-    if (fc.unit == "°C" && config.battery.useFahrenheit) {
-        float valueF = valueC * 1.8f + 32.0f;
-        return String(valueF, decimalsForUnit("°F"));
-    }
+    if (fc.unit == "°C")
+        return String(publishedTemperature(valueC), decimalsForUnit(fc.unit));
 
     return String(valueC, decimalsForUnit(fc.unit));
 }
 
 String getStackHealthState() {
+    HealthLock lock(healthMutex);
     if (!health.errorModules.empty()) return "ERROR";
     if (!health.warnModules.empty())  return "WARN";
     return "OK";
 }
 
 String getModuleStatusString() {
+    HealthLock lock(healthMutex);
     String out = "";
     for (auto &m : health.modules) {
         if (m.status == "Error")       out += "2";
@@ -504,10 +533,10 @@ void PyMqtt::publishStack(const BatteryStack& stack) {
 
     String topic = config.mqtt.prefix + "/" + config.mqtt.topicStack;
 
-    StaticJsonDocument<256> doc;
+    JsonDocument doc;
     doc["StackVoltAvg"] = stack.avgVoltage_mV / 1000.0f;
     doc["StackCurrSum"] = stack.totalCurrent_mA / 1000.0f;
-    doc["StackTempMax"] = stack.temperature / 1000.0f;
+    doc["StackTempMax"] = publishedTemperature(stack.temperature / 1000.0f);
     doc["BatteryCount"] = stack.batteryCount;
 
     // Health-State
@@ -533,7 +562,7 @@ void PyMqtt::publishBat(int index, const BatteryModule& mod) {
     String subtopic = config.mqtt.topicPwr;
     String topic = config.mqtt.prefix + "/" + subtopic + "/" + String(index);
 
-    StaticJsonDocument<512> doc;
+    JsonDocument doc;
 
     for (auto &kv : config.battery.fieldsPwr) {
         const String& fieldName = kv.first;
@@ -571,7 +600,7 @@ void PyMqtt::publishBatCells(int moduleIndex, const std::vector<BatData>& batCel
 
     for (const auto& cell : batCells) {
 
-        StaticJsonDocument<512> doc;
+        JsonDocument doc;
 
         for (size_t i = 0; i < header.size() && i < cell.values.size(); i++) {
             if (!config.battery.fieldsBat.count(header[i])) continue;
@@ -611,7 +640,7 @@ void PyMqtt::publishStat(int moduleIndex, const StatData& stat) {
     String subtopic = config.mqtt.topicStat;
     String topic = config.mqtt.prefix + "/" + subtopic + "/" + String(moduleIndex);
 
-    StaticJsonDocument<1024> doc;
+    JsonDocument doc;
 
     for (auto &f : stat.fields) {
 
@@ -644,14 +673,15 @@ void PyMqtt::addDiscoveryMeta(
         return;
 
     // Numeric fields
-    int dec = decimalsForUnit(fc.unit);
-    String devClass = deviceClassForUnit(fc.unit);
+    String unit = publishedUnit(fc.unit);
+    int dec = decimalsForUnit(unit);
+    String devClass = deviceClassForUnit(unit);
 
     if (devClass.length() > 0)
         doc["device_class"] = devClass;
 
-    if (fc.unit.length() > 0)
-        doc["unit_of_measurement"] = fc.unit;
+    if (unit.length() > 0)
+        doc["unit_of_measurement"] = unit;
 
     doc["state_class"] = "measurement";
     doc["suggested_display_precision"] = dec;
@@ -670,7 +700,7 @@ void PyMqtt::publishDiscoveryStack() {
     // Cleaned prefix for IDs
     String prefixId = sanitizeId(prefix);
 
-    StaticJsonDocument<256> docStack;
+    JsonDocument docStack;
     docStack["StackVoltAvg"] = lastParsedStack.avgVoltage_mV / 1000.0f;
     docStack["StackCurrSum"] = lastParsedStack.totalCurrent_mA / 1000.0f;
     docStack["StackTempMax"] = lastParsedStack.temperature / 1000.0f;
@@ -689,7 +719,7 @@ void PyMqtt::publishDiscoveryStack() {
 
         String discTopic = "homeassistant/sensor/" + uniqueId + "/config";
 
-        StaticJsonDocument<512> doc;
+        JsonDocument doc;
 
         // Visible name in HA (unchanged)
         doc["name"]   = fullName;
@@ -703,7 +733,7 @@ void PyMqtt::publishDiscoveryStack() {
         String unit = "";
         if (key == "StackVoltAvg") unit = "V";
         else if (key == "StackCurrSum") unit = "A";
-        else if (key == "StackTempMax") unit = "°C";
+        else if (key == "StackTempMax") unit = publishedUnit("°C");
         else if (key == "BatteryCount") unit = "";
 
         // Suggested precision only if different from HA default (0)
@@ -720,14 +750,14 @@ void PyMqtt::publishDiscoveryStack() {
             doc["device_class"] = "current";
             doc["unit_of_measurement"] = "A";
         }
-        else if (unit == "°C") {
+        else if (unit == "°C" || unit == "°F") {
             doc["device_class"] = "temperature";
-            doc["unit_of_measurement"] = "°C";
+            doc["unit_of_measurement"] = unit;
         }
 
         doc["state_class"] = "measurement";
 
-        JsonObject dev = doc.createNestedObject("dev");
+        JsonObject dev = doc["dev"].to<JsonObject>();
         dev["ids"]  = prefixId;          // Device ID also cleaned
         dev["name"] = prefix + " Stack"; // visible name unchanged
 
@@ -746,7 +776,7 @@ void PyMqtt::publishDiscoveryStack() {
     String uniqueId = prefixId + "_stack_healthstate";
     String discTopic = "homeassistant/sensor/" + uniqueId + "/config";
 
-    StaticJsonDocument<512> doc;
+    JsonDocument doc;
     doc["name"] = "Health State";
     doc["uniq_id"] = uniqueId;
     doc["obj_id"] = uniqueId;
@@ -771,7 +801,7 @@ void PyMqtt::publishDiscoveryStack() {
     String uniqueId = prefixId + "_stack_modulestate";
     String discTopic = "homeassistant/sensor/" + uniqueId + "/config";
 
-    StaticJsonDocument<512> doc;
+    JsonDocument doc;
     doc["name"] = "Module State";
     doc["uniq_id"] = uniqueId;
     doc["obj_id"] = uniqueId;
@@ -808,7 +838,6 @@ void PyMqtt::publishDiscoveryPwrModule(int moduleIndex) {
 
     for (auto &kv : config.battery.fieldsPwr) {
 
-        const String& fieldName = kv.first;
         const FieldConfig& fc   = kv.second;
 
         if (!fc.mqtt) continue;
@@ -833,7 +862,7 @@ void PyMqtt::publishDiscoveryPwrModule(int moduleIndex) {
         String discTopic =
             "homeassistant/sensor/" + uniqueId + "/config";
 
-        StaticJsonDocument<512> doc;
+        JsonDocument doc;
 
         // Visible name in HA (unchanged)
         doc["name"]    = friendly;
@@ -870,7 +899,7 @@ void PyMqtt::publishDiscoveryPwrModule(int moduleIndex) {
         }
 
         // Device block
-        JsonObject dev = doc.createNestedObject("dev");
+        JsonObject dev = doc["dev"].to<JsonObject>();
         dev["ids"]  = prefixId + "_pwr_" + String(moduleIndex);
         dev["name"] = prefix + " PWR " + String(moduleIndex);
 
@@ -907,7 +936,6 @@ void PyMqtt::publishDiscoveryBatCell(int moduleIndex, int cellIndex) {
 
     for (auto &kv : config.battery.fieldsBat) {
 
-        const String& fieldName = kv.first;
         const FieldConfig& fc   = kv.second;
         if (!fc.mqtt) continue;
 
@@ -932,7 +960,7 @@ void PyMqtt::publishDiscoveryBatCell(int moduleIndex, int cellIndex) {
         String discTopic =
             "homeassistant/sensor/" + uniqueId + "/config";
 
-        StaticJsonDocument<512> doc;
+        JsonDocument doc;
 
         // Visible name in HA (unchanged)
         doc["name"]    = friendly;
@@ -960,16 +988,16 @@ void PyMqtt::publishDiscoveryBatCell(int moduleIndex, int cellIndex) {
             if (fc.unit == "A")  doc["device_class"] = "current";
             if (fc.unit == "°C") doc["device_class"] = "temperature";
             if (fc.unit == "%")  doc["device_class"] = "battery";
-            if (fc.unit == "Ah") doc["device_class"] = "energy";
+            // No device_class for "Ah": Home Assistant has none for that unit
 
             if (fc.unit.length() > 0)
-                doc["unit_of_measurement"] = fc.unit;
+                doc["unit_of_measurement"] = publishedUnit(fc.unit);
 
             doc["state_class"] = "measurement";
         }
 
         // Device block
-        JsonObject dev = doc.createNestedObject("dev");
+        JsonObject dev = doc["dev"].to<JsonObject>();
         dev["ids"]  = prefixId + "_bat_" + String(moduleIndex);
         dev["name"] = prefix + " BAT " + String(moduleIndex);
 
@@ -1005,7 +1033,6 @@ void PyMqtt::publishDiscoveryStatModule(int moduleIndex) {
 
     for (auto &kv : config.battery.fieldsStat) {
 
-        const String& fieldName = kv.first;
         const FieldConfig& fc   = kv.second;
         if (!fc.mqtt) continue;
 
@@ -1029,7 +1056,7 @@ void PyMqtt::publishDiscoveryStatModule(int moduleIndex) {
         String discTopic =
             "homeassistant/sensor/" + uniqueId + "/config";
 
-        StaticJsonDocument<512> doc;
+        JsonDocument doc;
 
         // Visible name in HA (unchanged)
         doc["name"]    = friendly;
@@ -1047,7 +1074,7 @@ void PyMqtt::publishDiscoveryStatModule(int moduleIndex) {
         addDiscoveryMeta(doc, fc);
 
         // Device block
-        JsonObject dev = doc.createNestedObject("dev");
+        JsonObject dev = doc["dev"].to<JsonObject>();
         dev["ids"]  = prefixId + "_stat_" + String(moduleIndex);
         dev["name"] = prefix + " STAT " + String(moduleIndex);
 

@@ -2,12 +2,17 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <map>
+#include <mutex>
 #include <set>
 #include <vector>
 
-String findPosixForTimezone(const String& tzName);
-// Magic-Header-Deklaration
-extern const char OTA_MAGIC_HEADER[];
+// POSIX rule of a zone of /timezone.json ("UTC0" if the zone is not listed).
+// False if the file cannot be read.
+bool findPosixForTimezone(const String& tzName, String& posix);
+
+// Factory web password. It keeps working until the user changes it; Settings
+// shows a warning meanwhile.
+#define DEFAULT_CONFIG_PASSWORD "12345"
 // ---------------------------------------------------------
 // FieldConfig
 // ---------------------------------------------------------
@@ -52,6 +57,11 @@ struct RemoteConfig {
 // ---------------------------------------------------------
 // Battery configuration
 // ---------------------------------------------------------
+// Shorter intervals can queue queries faster than the battery answers them.
+// Checked by the web API and applied to stored values on load.
+static const unsigned long MIN_INTERVAL_PWR_MS  = 10000;
+static const unsigned long MIN_INTERVAL_STAT_MS = 60000;
+
 struct BatteryConfig {
     unsigned long intervalPwr  = 60000;
     unsigned long intervalBat  = 300000;
@@ -89,8 +99,6 @@ struct MqttConfig {
     String topicBat   = "bat";
     String topicStat  = "stat";
     String cellPrefix = "Cell";   // NEW: configurable cell prefix
-
-    String mode = "active";
 };
 
 // ---------------------------------------------------------
@@ -341,13 +349,13 @@ extern bool discoveryStatNeeded;
 // ---------------------------------------------------------
 class AppConfig {
 public:
-    String deviceName = "PylontechMonitor";
     String hostname   = "";
     String wifiSSID   = "";
     String wifiPass   = "";
     String apSSID     = "";
     String apPass     = "";
-    bool setupDone    = false;
+    bool arduinoOtaEnabled = false;   // Arduino IDE network port, off by default
+    bool apPassEnabled = false;   // false = open AP (factory state, first setup)
     bool wifiEnabled  = true;
 
     // UI language: "en" (default) or "es". Drives web + TFT texts.
@@ -367,7 +375,6 @@ public:
     String manual_time = "";
 
     String timezone = "Europe/Berlin";
-    bool daylightSaving = true;
     uint32_t ntpResyncInterval = 86400;
 
     MqttConfig mqtt;
@@ -376,14 +383,13 @@ public:
     ScreenConfig screen;
     RemoteConfig remote;
 
-    String firmwareVersion = "0.97";
-    String currentTime     = "";
+    String firmwareVersion = "0.98";
     String lastPwrUpdate   = "";
     uint16_t detectedModules = 0;
 
     String lastMqttContact = "";
 
-    String configPassword = "12345";
+    String configPassword = DEFAULT_CONFIG_PASSWORD;
 
     // Automatic scheduled reboot
     bool     autoReboot      = false;  // master switch for the scheduled reboot
@@ -403,23 +409,23 @@ public:
     void load();
     void save();
 
-    void loadSystemConfig();
+    bool loadSystemConfig();   // true if there was none and the factory defaults were set
     void saveSystemConfig();
 
     void loadPwrConfig();
     void savePwrConfig();
-    void loadPwrFields();
-    void savePwrFields();
 
     void loadBatConfig();
     void saveBatConfig();
-    void loadBatFields();
-    void saveBatFields();
 
     void loadStatConfig();
     void saveStatConfig();
-    void loadStatFields();
-    void saveStatFields();
+
+    // asJson: PWR and BAT are stored as JSON, STAT as one field per line
+    void saveFields(const char* ns, const char* prefix,
+                    std::map<String, FieldConfig>& fields, bool asJson);
+    void loadFields(const char* ns, const char* prefix,
+                    std::map<String, FieldConfig>& fields);
 
     void loadScreenConfig();
     void saveScreenConfig();
@@ -434,7 +440,6 @@ public:
     void loadHealthHistory();
     void wipeHealthHistory();
 
-    void clearNVS();
     void factoryDefaults();
 
     // Clears the scheduled-reboot anchor (NVS key "rbt_last") so the next
@@ -446,7 +451,6 @@ public:
     String getCurrentDateTimeString();
     int getCurrentDayKey();
     int getCurrentMinutesOfDay();
-    int getDSTOffsetForTimezone();
     bool isSystemTimeValid();
 
     bool logInfo  = true;
@@ -507,6 +511,12 @@ struct HealthStatus {
 };
 
 extern HealthStatus health;
+
+// Task 1 rebuilds `health` on every PWR frame while Task 2 reads it: hold this
+// lock for every access. Not recursive. Copy what is needed and release it
+// before anything slow (network, NVS, SD, display).
+extern std::mutex healthMutex;
+using HealthLock = std::lock_guard<std::mutex>;
 
 extern AppConfig::SdCardConfig sdCardConfig;
 

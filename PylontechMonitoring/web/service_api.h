@@ -8,6 +8,18 @@
 #include "../config.h"
 #include "../py_systemmanager.h"
 
+// Firmware upload state: set by the upload callback, answered by the finish
+// handler, which runs once the whole request has been received.
+static const int   OTA_UPLOAD_RUNNING = 0;
+static int         otaUploadCode = 400;
+static const char* otaUploadMsg  = "Missing file";
+
+static void otaUploadResult(int code, const char* msg) {
+    otaUploadCode = code;
+    otaUploadMsg  = msg;
+}
+// End of firmware upload state
+
 void registerServiceAPI(WebServer &server) {
 
     // ---------------------------------------------------------
@@ -74,81 +86,84 @@ void registerServiceAPI(WebServer &server) {
     // ---------------------------------------------------------
     server.on("/api/ota", HTTP_POST,
 
-        // OTA FINISH
+        // OTA FINISH: the only place that answers. Restarts only after a
+        // complete and valid image; otherwise the device keeps running.
         [&]() {
+            int         code = otaUploadCode;
+            const char* msg  = otaUploadMsg;
+            otaUploadResult(400, "Missing file");   // for a request without a file
+
             if (!authOk()) return authFail();
-            bool ok = !Update.hasError();
-            Log(ok ? LOG_INFO : LOG_ERROR, ok ? F("OTA OK") : F("OTA FAIL"));
-            server.send(ok ? 200 : 500, F("text/plain"), ok ? F("OK") : F("OTA error"));
+            server.send(code, "text/plain", msg);
+            if (code != 200) return;
+
             delay(200);
             ESP.restart();
         },
 
         // OTA UPLOAD CALLBACK
         [&]() {
+            if (!isMultipartRequest()) return;
             HTTPUpload &u = server.upload();
             static size_t total = 0;
 
+            // Stop at the first problem: the rest of the upload is ignored.
+            auto fail = [](int code, const char* msg) {
+                Log(LOG_ERROR, String("OTA failed: ") + msg);
+                Update.abort();
+                otaUploadResult(code, msg);
+            };
+
             if (u.status == UPLOAD_FILE_START) {
 
-                if (!authOk()) {
-                    server.send(401, F("text/plain"), F("Unauthorized"));
-                    Update.abort();
-                    return;
-                }
+                if (!authOk()) return otaUploadResult(401, "Unauthorized");
 
                 total = 0;
+                otaUploadResult(OTA_UPLOAD_RUNNING, "");
                 Log(LOG_INFO, F("OTA Start"));
 
                 String name = u.filename;
+                if (!name.endsWith(".bin") || name.indexOf("Pylontech") < 0)
+                    return fail(400, "Invalid file (.bin + 'Pylontech' required)");
 
-                // Check filename
-                if (!name.endsWith(".bin") || name.indexOf("Pylontech") < 0) {
-                    Log(LOG_ERROR, F("OTA BadName"));
-                    server.send(400, F("text/plain"),
-                        F("Invalid file (.bin + 'Pylontech' required)"));
-                    Update.abort();
-                    return;
-                }
+                if (!Update.begin(UPDATE_SIZE_UNKNOWN))
+                    return fail(500, "OTA error");
+            }
 
-                if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
-                    Log(LOG_ERROR, F("OTA BeginFail"));
-                    return;
-                }
+            else if (u.status == UPLOAD_FILE_ABORTED) {
+                // The finish handler does not run after a cut connection.
+                Log(LOG_WARN, F("OTA Abort"));
+                Update.abort();
+                otaUploadResult(400, "Missing file");
+            }
+
+            else if (otaUploadCode != OTA_UPLOAD_RUNNING) {
+                return;
             }
 
             else if (u.status == UPLOAD_FILE_WRITE) {
 
                 total += u.currentSize;
 
-                const size_t MAX_SIZE = 2 * 1024 * 1024;
-                if (total > MAX_SIZE) {
-                    Log(LOG_ERROR, F("OTA TooBig"));
-                    server.send(400, F("text/plain"), F("Firmware file too large"));
-                    Update.abort();
-                    return;
+                if (Update.write(u.buf, u.currentSize) != u.currentSize) {
+                    // The limit is the app partition itself.
+                    if (Update.getError() == UPDATE_ERROR_SPACE)
+                        return fail(400, "Firmware file too large");
+                    return fail(500, "OTA error");
                 }
-
-                Update.write(u.buf, u.currentSize);
             }
 
             else if (u.status == UPLOAD_FILE_END) {
 
                 const size_t MIN_SIZE = 100 * 1024;
-                if (total < MIN_SIZE) {
-                    Log(LOG_ERROR, F("OTA TooSmall"));
-                    server.send(400, F("text/plain"), F("Firmware file too small"));
-                    Update.abort();
-                    return;
-                }
+                if (total < MIN_SIZE)
+                    return fail(400, "Firmware file too small");
 
-                Log(LOG_INFO, F("OTA End"));
-                Update.end(true);
-            }
+                if (!Update.end(true))
+                    return fail(500, "OTA error");
 
-            else if (u.status == UPLOAD_FILE_ABORTED) {
-                Log(LOG_WARN, F("OTA Abort"));
-                Update.abort();
+                Log(LOG_INFO, F("OTA OK"));
+                otaUploadResult(200, "OK");
             }
         }
     );

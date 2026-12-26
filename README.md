@@ -219,12 +219,14 @@ Los US2000C/US3000C/US5000 usan un conector RJ45 (mismo esquema, distinto conect
 4. Select the partition scheme **`partitions/pylontech_ota_spiffs.csv`** (dual OTA + 512 KB SPIFFS),
    located in [`PylontechMonitoring/partitions`](PylontechMonitoring/partitions).
 5. Flash and power the ESP32 via USB.
-6. Connect to the WiFi AP `pylontech-xxxx`, browse `192.168.4.1/filemanager` and upload **all** files
+6. Connect to the WiFi AP `pylontech-xxxx` (the last four digits of the MAC address), browse `192.168.4.1/filemanager` and upload **all** files
    from the [`PylontechMonitoring/data`](PylontechMonitoring/data) folder to SPIFFS.
 7. Connect the ESP32 to the MAX3232, the MAX3232 to the RJ11/RJ45 console plug (all three lines),
    and the plug into the battery's serial/console port (the master battery if you have several).
 8. Browse `http://192.168.4.1` → *Settings* → scan for WiFi and connect to your network.
    The AP switches off ~30 s after connecting (after a refresh you can see the ESP's IP address).
+   The AP is open by default; you can protect it with a password in *Settings* → *Access point (AP)*.
+   A WiFi reset keeps that password; only a factory reset removes it.
 9. Optional: configure MQTT on the *Settings* page. `MQTT` = topic prefix, `Send` = Home Assistant
    autodiscovery. Use the *Console* page to talk to the battery directly.
 
@@ -233,8 +235,13 @@ Configuration pages and values are password protected. Default values are:
 * user → `admin`
 * pass → `12345`
 
+*Settings* shows a warning until you change it. New passwords need 8 to 20 letters or digits.
+
 **Careful with OTA:** only flash the `.bin` produced by a fresh build (see below). Never flash an old
 artifact left over from a previous build — it silently downgrades the device.
+
+**Arduino IDE over WiFi (ArduinoOTA):** off by default. Switch it on in *Update*; the IDE then asks for
+the config password. Turn it off when you finish.
 
 **----Español----**
 
@@ -246,12 +253,14 @@ artifact left over from a previous build — it silently downgrades the device.
 4. Selecciona el esquema de particiones **`partitions/pylontech_ota_spiffs.csv`** (OTA dual + 512 KB de
    SPIFFS), ubicado en [`PylontechMonitoring/partitions`](PylontechMonitoring/partitions).
 5. Flashea y alimenta el ESP32 por USB.
-6. Conéctate al AP WiFi `pylontech-xxxx`, entra a `192.168.4.1/filemanager` y sube **todos** los archivos
+6. Conéctate al AP WiFi `pylontech-xxxx` (los cuatro últimos dígitos de la dirección MAC), entra a `192.168.4.1/filemanager` y sube **todos** los archivos
    de la carpeta [`PylontechMonitoring/data`](PylontechMonitoring/data) a SPIFFS.
 7. Conecta el ESP32 al MAX3232, el MAX3232 al conector RJ11/RJ45 de consola (las tres líneas) y el
    conector al puerto serie/consola de la batería (la batería maestra si tienes varias).
 8. Entra a `http://192.168.4.1` → *Settings* → escanea y conéctate a tu red.
    El AP se apaga ~30 s después de conectar (tras refrescar puedes ver la IP del ESP).
+   El AP es abierto por defecto; puedes protegerlo con contraseña en *Settings* → *Punto de acceso (AP)*.
+   El reset de WiFi conserva esa contraseña; solo el reset de fábrica la elimina.
 9. Opcional: configura MQTT en la página *Settings*. `MQTT` = prefijo del topic, `Send` =
    autodescubrimiento para Home Assistant. Usa la página *Console* para hablar directamente con la batería.
 
@@ -260,8 +269,13 @@ Las páginas y valores de configuración están protegidos por contraseña. Los 
 * usuario → `admin`
 * contraseña → `12345`
 
+*Settings* muestra un aviso hasta que la cambies. Las nuevas deben tener de 8 a 20 letras o números.
+
 **Cuidado con el OTA:** flashea solo el `.bin` producido por una compilación reciente (ver abajo). Nunca
 flashees un artefacto viejo de una compilación anterior — degrada el dispositivo.
+
+**IDE de Arduino por WiFi (ArduinoOTA):** desactivado de forma predeterminada. Actívalo en *Update*; el
+IDE pedirá la contraseña de configuración. Desactívalo cuando termines.
 
 ### Build from the command line (arduino-cli) / Compilar desde la línea de comandos (arduino-cli)
 
@@ -374,8 +388,8 @@ de conectar la consola de la batería.
 
 The firmware exposes a series of HTTP APIs on port 80. Some are **public** (no authentication
 required) — used by the remote-monitoring clients and the web SPA before login (battery
-snapshot, dashboard, health, modules, cells, statistics, log, language) — and the rest are
-protected with **HTTP Basic Auth** (configuration and control: WiFi, MQTT, network, time,
+snapshot, dashboard, health, modules, cells, statistics, language) — and the rest are
+protected with **HTTP Basic Auth** (log, configuration and control: WiFi, MQTT, network, time,
 screen, remote config, SD export, file manager, console, OTA, restart).
 
 The complete specification of every endpoint — its input parameters and the values returned in
@@ -385,8 +399,8 @@ the response JSON — is documented in **[API.md](API.md)** (in English and Span
 
 El firmware expone una serie de APIs HTTP en el puerto 80. Algunas son **públicas** (sin
 autenticación) — las usan los clientes de monitorización remota y la SPA web antes de iniciar
-sesión (instantánea de la batería, dashboard, salud, módulos, celdas, estadísticas, log,
-idioma) — y el resto están protegidas con **HTTP Basic Auth** (configuración y control: WiFi,
+sesión (instantánea de la batería, dashboard, salud, módulos, celdas, estadísticas,
+idioma) — y el resto están protegidas con **HTTP Basic Auth** (log, configuración y control: WiFi,
 MQTT, red, hora, pantalla, config remota, exportación SD, file manager, consola, OTA,
 reinicio).
 
@@ -398,7 +412,7 @@ español).
 
 Three FreeRTOS tasks, `loop()` is intentionally empty:
 
-* **Core 1 (priority 2)** — real-time UART pipeline: `Scheduler → UART → Parser → frameQueue`
+* **Core 1 (priority 2)** — real-time UART pipeline: `Scheduler → UART → Parser → double buffer`
 * **Core 1 (priority 1, every 25 ms)** — touch detection only: XPT2046 IRQ edge + raw read, then a
   `TouchEvent` on a queue. The display code on Core 0 consumes that queue, so every TFT write stays on
   one task. Detection lives on Core 1 because a stalled web client (up to 5 s) or a blocking WiFi call
@@ -429,7 +443,7 @@ PylontechMonitoring/
 
 Tres tareas FreeRTOS, `loop()` está vacío a propósito:
 
-* **Núcleo 1 (prioridad 2)** — pipeline UART en tiempo real: `Scheduler → UART → Parser → frameQueue`
+* **Núcleo 1 (prioridad 2)** — pipeline UART en tiempo real: `Scheduler → UART → Parser → doble búfer`
 * **Núcleo 1 (prioridad 1, cada 25 ms)** — solo detección táctil: flanco de IRQ del XPT2046 + lectura
   cruda, y un `TouchEvent` en una cola. El código de pantalla del Núcleo 0 consume esa cola, de modo que
   toda escritura TFT queda en una sola tarea. La detección vive en el Núcleo 1 porque un cliente web
@@ -463,6 +477,7 @@ PylontechMonitoring/
 * **BAT** — cell data: individual cell voltages (Vlow, Vhigh, Vdiff)
 * **STAT** — statistics: module health info
 * Battery modes: **STACK** (daisy-chain) or **HUB** (with hub/Masterhub addressing)
+  * Known limitation: in HUB mode the data is read only once, at startup, and is not updated afterwards
 * Cell diff warnings: 100 mV (warn) / 150 mV (error) — configurable
 
 **----Español----**
@@ -471,6 +486,7 @@ PylontechMonitoring/
 * **BAT** — datos de celdas: tensiones individuales de cada celda (Vlow, Vhigh, Vdiff)
 * **STAT** — estadísticas: información de salud de los módulos
 * Modos de batería: **STACK** (en cadena/daisy-chain) o **HUB** (con direccionamiento por hub/Masterhub)
+  * Limitación conocida: en modo HUB los datos se leen una sola vez, al arrancar, y después no se actualizan
 * Avisos de diferencia entre celdas: 100 mV (aviso) / 150 mV (error) — configurables
 
 ## i18n

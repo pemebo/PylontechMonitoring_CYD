@@ -19,10 +19,10 @@
     <label><input type="checkbox" id="log_error"> <span data-i18n="log.error">Error</span></label>
     <label><input type="checkbox" id="log_debug"> <span data-i18n="log.debug">Debug</span></label>
 
-    <button onclick="saveLogLevel()" data-i18n="log.save">Save</button>
+    <button id="log_save" onclick="saveLogLevel()" disabled data-i18n="log.save">Save</button>
 
     <!-- Save confirmation -->
     <pre id="logmsg"></pre>
 </div>
 
-<script src="/static_log.js?v=3"></script>
+<script src="/static_log.js?v=6"></script>

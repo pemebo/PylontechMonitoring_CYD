@@ -14,7 +14,7 @@ extern PyMqtt py_mqtt;
 static void apiWifiGet() {
     WifiStatus s = WiFiManagerModule::getStatus();
 
-    StaticJsonDocument<256> doc;
+    JsonDocument doc;
     doc["connected"] = s.connected;
     doc["ssid"]      = s.ssid;
     doc["rssi"]      = s.rssi;
@@ -31,7 +31,7 @@ static void apiWifiPost() {
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 
-    StaticJsonDocument<256> req;
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain")))
         return apiError(400, F("Invalid JSON"));
 
@@ -55,7 +55,7 @@ static void apiWifiSetEnabled() {
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 
-    StaticJsonDocument<128> req;
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain")))
         return apiError(400, F("Invalid JSON"));
 
@@ -68,7 +68,7 @@ static void apiWifiSetEnabled() {
         config.save();
     }
 
-    StaticJsonDocument<128> doc;
+    JsonDocument doc;
     doc["ok"]      = true;
     doc["enabled"] = en;
 
@@ -83,13 +83,80 @@ static void apiWifiSetEnabled() {
 }
 
 // ---------------------------------------------------------
+// ACCESS POINT API (optional AP password)
+// ---------------------------------------------------------
+// WPA2 passphrase: 8-63 printable ASCII characters.
+static bool isValidApPassword(const String& pass) {
+    if (pass.length() < 8 || pass.length() > 63) return false;
+    for (size_t i = 0; i < pass.length(); i++) {
+        if (pass[i] < 0x20 || pass[i] > 0x7E) return false;
+    }
+    return true;
+}
+
+static void apiApGet() {
+    JsonDocument doc;
+    doc["ssid"]            = config.apSSID;
+    doc["passwordEnabled"] = config.apPassEnabled;
+    doc["hasPassword"]     = config.apPass.length() > 0;   // never the value itself
+
+    String out;
+    serializeJson(doc, out);
+    apiJson(out);
+}
+
+static void apiApPost() {
+    if (!server.hasArg("plain"))
+        return apiError(400, F("Missing body"));
+
+    JsonDocument req;
+    if (deserializeJson(req, server.arg("plain")))
+        return apiError(400, F("Invalid JSON"));
+
+    // A present field of the wrong type (null included) must fail: silently
+    // ignoring it would report a security change that never happened.
+    if (!req.is<JsonObject>() ||
+        (req["passwordEnabled"].is<JsonVariant>() && !req["passwordEnabled"].is<bool>()) ||
+        (req["password"].is<JsonVariant>() && !req["password"].is<const char*>()))
+        return apiError(400, F("Invalid JSON"));
+
+    bool       enabled = req["passwordEnabled"] | config.apPassEnabled;
+    JsonString rawPass = req["password"].as<JsonString>();
+    String     pass    = req["password"] | "";
+
+    // An embedded NUL would truncate the password without notice.
+    if (rawPass.size() != pass.length())
+        return apiError(400, F("AP password must be 8-63 printable ASCII characters"));
+
+    // An empty password keeps the stored one, like the MQTT password.
+    if (pass.isEmpty()) pass = config.apPass;
+    else if (!isValidApPassword(pass))
+        return apiError(400, F("AP password must be 8-63 printable ASCII characters"));
+
+    if (enabled && pass.isEmpty())
+        return apiError(400, F("AP password required"));
+
+    // Restarting the AP drops its clients: only do it when the effective
+    // security really changes.
+    bool restartAp = (enabled != config.apPassEnabled) ||
+                     (enabled && pass != config.apPass);
+
+    config.apPassEnabled = enabled;
+    config.apPass        = pass;
+    config.save();
+
+    apiText(F("Access point saved"));
+    if (restartAp) WiFiManagerModule::requestApRestart();
+}
+
+// ---------------------------------------------------------
 // MQTT API
 // ---------------------------------------------------------
 static void apiMqttGet() {
     if (config.remote.clientMode)
         return apiError(409, F("MQTT is disabled in client mode"));
 
-    StaticJsonDocument<256> doc;
+    JsonDocument doc;
 
     doc["enabled"] = config.mqtt.enabled;
     doc["server"]  = config.mqtt.server;
@@ -109,7 +176,7 @@ static void apiMqttPost() {
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 
-    StaticJsonDocument<256> req;
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain")))
         return apiError(400, F("Invalid JSON"));
 
@@ -133,7 +200,7 @@ static void apiMqttPost() {
 // TIME / NTP API
 // ---------------------------------------------------------
 static void apiTimeGet() {
-    StaticJsonDocument<256> doc;
+    JsonDocument doc;
 
     doc["manual_mode"]     = config.manual_mode;
     doc["manual_date"]     = config.manual_date;
@@ -142,6 +209,7 @@ static void apiTimeGet() {
     doc["use_gateway_ntp"] = config.use_gateway_ntp;
     doc["manual_ntp"]      = config.manual_ntp;
     doc["server"]          = config.ntpServer;
+    doc["server_in_use"]   = WiFiManagerModule::ntpServerInUse();
 
     doc["timezone"]        = config.timezone;
 
@@ -154,7 +222,7 @@ static void apiTimePost() {
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 
-    StaticJsonDocument<256> req;
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain")))
         return apiError(400, F("Invalid JSON"));
 
@@ -164,11 +232,16 @@ static void apiTimePost() {
 
     config.use_gateway_ntp = req["use_gateway_ntp"] | false;
     config.manual_ntp      = req["manual_ntp"]      | true;
-    config.ntpServer       = req["server"]          | "pool.ntp.org";
+    String ntp             = req["server"]          | config.ntpServer;
+    ntp.trim();
+    config.ntpServer       = ntp.length() > 0 ? ntp : String("pool.ntp.org");
 
     config.timezone        = req["timezone"]        | "Africa/Casablanca";
 
     config.save();
+
+    // Before the manual clock, which is read in the new timezone
+    WiFiManagerModule::applyTimeSettings();
 
     // Apply the manual clock immediately when manual mode is enabled and a
     // complete date + time were supplied (the UI sends YYYY-MM-DD / HH:MM).
@@ -190,7 +263,7 @@ static void apiTimePost() {
 // NETWORK API
 // ---------------------------------------------------------
 static void apiNetworkGet() {
-    StaticJsonDocument<256> doc;
+    JsonDocument doc;
 
     doc["dhcp"] = !config.useStaticIP;
     doc["ip"]   = config.ipAddr;
@@ -207,36 +280,107 @@ static void apiNetworkPost() {
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 
-    StaticJsonDocument<256> req;
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain")))
         return apiError(400, F("Invalid JSON"));
 
-    config.useStaticIP = !(req["dhcp"] | true);
-    config.ipAddr      = req["ip"]   | "";
-    config.subnetMask  = req["mask"] | "";
-    config.gateway     = req["gw"]   | "";
-    config.dns         = req["dns"]  | "";
+    bool useStatic = !(req["dhcp"] | true);
+    String ip      = req["ip"]   | "";
+    String mask    = req["mask"] | "";
+    String gateway = req["gw"]   | "";
+    String dns     = req["dns"]  | "";
+    ip.trim();
+    mask.trim();
+    gateway.trim();
+    dns.trim();
+
+    if (useStatic) {
+        const char* error = WiFiManagerModule::staticIpError(ip, mask, gateway, dns);
+        if (error) return apiError(400, error);
+    }
+
+    // Takes effect on the next WiFi connection, so this page is not cut off
+    config.useStaticIP = useStatic;
+    config.ipAddr      = ip;
+    config.subnetMask  = mask;
+    config.gateway     = gateway;
+    config.dns         = dns;
 
     config.save();
     apiText(F("Network saved"));
 }
 
 // ---------------------------------------------------------
+// ARDUINO OTA API (Arduino IDE network port)
+// ---------------------------------------------------------
+static void apiArduinoOtaGet() {
+    JsonDocument doc;
+    doc["enabled"] = config.arduinoOtaEnabled;
+
+    String out;
+    serializeJson(doc, out);
+    apiJson(out);
+}
+
+static void apiArduinoOtaPost() {
+    if (!server.hasArg("plain"))
+        return apiError(400, F("Missing body"));
+
+    JsonDocument req;
+    if (deserializeJson(req, server.arg("plain")) || !req["enabled"].is<bool>())
+        return apiError(400, F("Invalid JSON"));
+
+    bool en = req["enabled"].as<bool>();
+    if (en != config.arduinoOtaEnabled) {
+        config.arduinoOtaEnabled = en;
+        config.save();
+        WiFiManagerModule::requestOtaApply();
+    }
+
+    apiArduinoOtaGet();
+}
+
+// ---------------------------------------------------------
 // PASSWORD API
 // ---------------------------------------------------------
+// Tells whether the factory password is still in use; never its value.
+static void apiPasswordGet() {
+    JsonDocument doc;
+    doc["isDefault"] = (config.configPassword == DEFAULT_CONFIG_PASSWORD);
+
+    String out;
+    serializeJson(doc, out);
+    apiJson(out);
+}
+
 static void apiPasswordPost() {
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 
-    StaticJsonDocument<128> req;
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain")))
         return apiError(400, F("Invalid JSON"));
 
-    String pass = req["password"] | "";
+    // Wrong types must fail instead of answering "Password unchanged".
+    if (!req.is<JsonObject>() ||
+        (req["password"].is<JsonVariant>() && !req["password"].is<const char*>()))
+        return apiError(400, F("Invalid JSON"));
+
+    JsonString rawPass = req["password"].as<JsonString>();
+    String     pass    = req["password"] | "";
+
+    // An embedded NUL would truncate the password without notice.
+    if (rawPass.size() != pass.length())
+        return apiError(400, F("Only alphanumeric characters (A-Z a-z 0-9)"));
+
     pass.trim();
 
     if (pass.length() == 0)
         return apiText(F("Password unchanged"));
+
+    // Only new passwords are checked: a shorter stored one keeps working.
+    if (pass.length() < 8)
+        return apiError(400, F("Min 8 characters"));
 
     if (pass.length() > 20)
         return apiError(400, F("Max 20 characters"));
@@ -248,6 +392,7 @@ static void apiPasswordPost() {
 
     config.configPassword = pass;
     config.save();
+    WiFiManagerModule::requestOtaApply();   // ArduinoOTA uses this password too
     apiText(F("Password saved"));
 }
 
@@ -255,7 +400,7 @@ static void apiPasswordPost() {
 // AUTOMATIC REBOOT API
 // ---------------------------------------------------------
 static void apiAutorebootGet() {
-    StaticJsonDocument<128> doc;
+    JsonDocument doc;
 
     char time[6];
     snprintf(time, sizeof(time), "%02u:%02u", config.rebootHour, config.rebootMin);
@@ -273,7 +418,7 @@ static void apiAutorebootPost() {
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 
-    StaticJsonDocument<256> req;
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain")))
         return apiError(400, F("Invalid JSON"));
 
@@ -310,7 +455,7 @@ static void apiAutorebootPost() {
 // LANGUAGE API
 // ---------------------------------------------------------
 static void apiLanguageGet() {
-    StaticJsonDocument<64> doc;
+    JsonDocument doc;
     doc["language"] = config.language;
 
     String out;
@@ -322,7 +467,7 @@ static void apiLanguagePost() {
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 
-    StaticJsonDocument<128> req;
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain")))
         return apiError(400, F("Invalid JSON"));
 
@@ -334,7 +479,7 @@ static void apiLanguagePost() {
     config.save();
     display.setLanguage(lang);
 
-    StaticJsonDocument<64> doc;
+    JsonDocument doc;
     doc["ok"]       = true;
     doc["language"] = lang;
 

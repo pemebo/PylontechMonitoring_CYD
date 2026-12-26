@@ -95,7 +95,7 @@ static void registerDataExportAPI() {
             return;
         }
 
-        DynamicJsonDocument req(4096);
+        JsonDocument req;
         if (deserializeJson(req, server.arg("plain"))) {
             server.send(400, "text/plain", "Invalid JSON");
             return;
@@ -179,7 +179,7 @@ static void registerDataExportAPI() {
 
         // Kept in scope so the record rotation can be clamped/persisted via
         // applyDataExportSettings() only after validation.
-        DynamicJsonDocument req(2048);
+        JsonDocument req;
         bool haveBody = server.hasArg("plain");
         if (haveBody) {
             if (deserializeJson(req, server.arg("plain"))) {
@@ -263,7 +263,7 @@ static void registerDataExportAPI() {
         int module = 0;
         // Kept in scope so the timeout is clamped/persisted only after the
         // module validation below has passed.
-        DynamicJsonDocument req(1024);
+        JsonDocument req;
         bool haveBody = server.hasArg("plain");
         if (haveBody) {
             if (deserializeJson(req, server.arg("plain"))) {
@@ -312,7 +312,7 @@ static void registerDataExportAPI() {
         String statusJson = sdCard.getExportStatusJson();
         // Room for every key plus the "kinds" array, with ArduinoJson's
         // overhead on top of the ~470 byte payload.
-        DynamicJsonDocument doc(4096);
+        JsonDocument doc;
         if (deserializeJson(doc, statusJson)) {
             server.send(500, "text/plain", "Failed to build export status");
             return;

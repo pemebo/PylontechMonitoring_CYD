@@ -13,11 +13,11 @@ inline void registerModulesAPI() {
         if (config.remote.clientMode)
             return apiError(409, F("Modules view is disabled in client mode"));
 
-        DynamicJsonDocument doc(4096);
+        JsonDocument doc;
         PwrBuffer* pwr = pwrUseA ? &pwrA : &pwrB;
 
         // Stack overview
-        JsonObject stack = doc.createNestedObject("stack");
+        JsonObject stack = doc["stack"].to<JsonObject>();
         stack["soc"]           = pwr->stack.soc;
         stack["status"]        = pwr->stack.status;
         stack["voltage_mV"]    = pwr->stack.avgVoltage_mV;
@@ -27,11 +27,11 @@ inline void registerModulesAPI() {
         stack["last_update"]   = config.lastPwrUpdate;
 
         // Modules
-        JsonArray mods = doc.createNestedArray("modules");
+        JsonArray mods = doc["modules"].to<JsonArray>();
         for (auto &m : pwr->modules) {
             if (!m.present) continue;
 
-            JsonObject o = mods.createNestedObject();
+            JsonObject o = mods.add<JsonObject>();
             o["index"]          = m.index;
             o["soc"]            = m.soc;
             o["voltage_mV"]     = m.voltage_mV;
@@ -39,10 +39,13 @@ inline void registerModulesAPI() {
             o["temperature_mC"] = m.temperature;
 
             float cellDiff = -1;
-            for (auto &h : health.modules) {
-                if (h.index != m.index) continue;
-                cellDiff = h.cellDiff;
-                break;
+            {
+                HealthLock lock(healthMutex);
+                for (auto &h : health.modules) {
+                    if (h.index != m.index) continue;
+                    cellDiff = h.cellDiff;
+                    break;
+                }
             }
 
             const String *baseSt = m.fields.get("Base.St");

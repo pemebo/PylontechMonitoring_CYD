@@ -11,57 +11,36 @@
 #include "config.h"          // zentrale Konfig
 
 // ----------------------------------------------------
-// FreeRTOS CPU Runtime Stats
-// NOTE: vTaskGetRunTimeStats() is NOT present in the prebuilt FreeRTOS
-// libraries of the official ESP32 Arduino cores (verified: 2.0.17 and 3.0.7,
-// configGENERATE_RUN_TIME_STATS is off in the shipped libfreertos.a).
-// The stats below therefore report "unknown" (-1) until a core providing
-// the symbol is used.
+// CPU load
 // ----------------------------------------------------
 
-// Parses the vTaskGetRunTimeStats output into tasks + core load. Single source
-// of truth shared by buildCpuJson(), printCpuStats() and getCpuLoads().
-// `tasks` may be null when only the two core loads are needed (getCpuLoads),
-// which avoids building the per-task vector on every STATUS redraw.
-static void parseRunTimeStats(int &load0, int &load1,
-                              std::vector<SystemManager::CpuTaskStat> *tasks) {
-    load0 = -1;
-    load1 = -1;
-    if (tasks) tasks->clear();
-    return;  // vTaskGetRunTimeStats unavailable in prebuilt core libs
+// Load of each core in percent over the last sampling interval; -1 until there
+// are two samples. Only Task 2 uses it. Needs an ESP32 core with run time stats
+// (3.3.11 has them, 2.0.17 and 3.0.7 do not).
+static int cpuLoad[2] = { -1, -1 };
 
+static void sampleCpuLoad() {
+    static bool     hasPrevious = false;
+    static uint32_t prevTime    = 0;
+    static uint32_t prevIdle[2] = { 0, 0 };
 
-    char buffer[4096];
-    memset(buffer, 0, sizeof(buffer));
-    // vTaskGetRunTimeStats(buffer);  // re-enable when building with a core that ships it
+    // 32-bit microsecond counters that wrap every ~71 minutes: use differences.
+    uint32_t now     = portGET_RUN_TIME_COUNTER_VALUE();
+    uint32_t elapsed = now - prevTime;
+    if (hasPrevious && elapsed == 0) return;
 
-    char* saveLine = nullptr;
-    char* line = strtok_r(buffer, "\n", &saveLine);
-    while (line != nullptr) {
-        char* saveTab = nullptr;
-        char* nameTok = strtok_r(line, "\t", &saveTab);
-        char* timeTok = nameTok ? strtok_r(nullptr, "\t", &saveTab) : nullptr;
-        char* pctTok  = timeTok ? strtok_r(nullptr, "\t", &saveTab) : nullptr;
+    for (int core = 0; core < 2; core++) {
+        uint32_t idle      = ulTaskGetIdleRunTimeCounterForCore(core);
+        uint32_t idleDelta = idle - prevIdle[core];
+        prevIdle[core] = idle;
+        if (!hasPrevious) continue;
 
-        if (nameTok && timeTok && pctTok) {
-            SystemManager::CpuTaskStat st;
-            st.name = String(nameTok);
-            st.name.trim();
-            st.runtime = strtoul(timeTok, nullptr, 10);
-            String pct = String(pctTok);
-            pct.replace("%", "");
-            st.percent = (uint8_t)pct.toInt();
-
-            // Skip header line (?Task / Abs Time / %)
-            if (!(st.name == "Task" && st.runtime == 0 && st.percent == 0)) {
-                if (tasks) tasks->push_back(st);
-
-                if (st.name == "IDLE0") load0 = 100 - (int)st.percent;
-                if (st.name == "IDLE1") load1 = 100 - (int)st.percent;
-            }
-        }
-        line = strtok_r(nullptr, "\n", &saveLine);
+        if (idleDelta > elapsed) idleDelta = elapsed;
+        cpuLoad[core] = (int)((uint64_t)(elapsed - idleDelta) * 100 / elapsed);
     }
+
+    prevTime    = now;
+    hasPrevious = true;
 }
 
 // ----------------------------------------------------
@@ -98,9 +77,6 @@ void SystemManager::begin() {
     prefs.end();
 
     Log(LOG_INFO, "SystemManager: BootCounter = " + String(bootCounter));
-    // High-Frequency timer for FreeRTOS CPU stats is not created: the prebuilt
-    // core libs do not provide vTaskGetRunTimeStats(), so the counter has no consumer.
-
 }
 
 // ----------------------------------------------------
@@ -110,9 +86,10 @@ void SystemManager::loop() {
     handleButton();
     checkScheduledReboot();
 
-    static unsigned long lastCpuPrint = 0;
-    if (millis() - lastCpuPrint > 5000) {
-        lastCpuPrint = millis();
+    static unsigned long lastCpuSample = 0;
+    if (millis() - lastCpuSample > 5000) {
+        lastCpuSample = millis();
+        sampleCpuLoad();
         printCpuStats();
     }
 }
@@ -257,38 +234,19 @@ void SystemManager::triggerFactoryReset() {
 }
 
 void SystemManager::printCpuStats() {
-    int load0 = -1;
-    int load1 = -1;
-    parseRunTimeStats(load0, load1, nullptr);
-
-    if (load0 >= 0 && load1 >= 0) {
-        Log(LOG_DEBUG,
-            "CPU: idle0=" + String(100 - load0) + "% idle1=" + String(100 - load1) +
-            "% load0=" + String(load0) + "% load1=" + String(load1) + "%");
-    }
+    if (cpuLoad[0] < 0 || cpuLoad[1] < 0) return;
+    Log(LOG_DEBUG, "CPU: load0=" + String(cpuLoad[0]) + "% load1=" + String(cpuLoad[1]) + "%");
 }
 
 String SystemManager::buildCpuJson() {
-    int load0 = -1;
-    int load1 = -1;
-    std::vector<CpuTaskStat> tasks;
-    parseRunTimeStats(load0, load1, &tasks);
+    auto load = [](int core) {
+        return cpuLoad[core] >= 0 ? String(cpuLoad[core]) : String("\"n/a\"");
+    };
 
     String json = F("\"cpu\":{");
-    json += "\"load0\":";
-    json += (load0 >= 0 ? String(load0) : String("\"n/a\""));
-    json += ",\"load1\":";
-    json += (load1 >= 0 ? String(load1) : String("\"n/a\""));
-    json += ",\"tasks\":[";
-
-    for (size_t i = 0; i < tasks.size(); i++) {
-        if (i > 0) json += ",";
-        json += "{\"name\":\"" + tasks[i].name + "\",";
-        json += "\"runtime\":" + String(tasks[i].runtime) + ",";
-        json += "\"percent\":" + String(tasks[i].percent) + "}";
-    }
-
-    json += "]}";
+    json += "\"load0\":" + load(0);
+    json += ",\"load1\":" + load(1);
+    json += ",\"tasks\":[]}";   // always empty; kept for existing API clients
     return json;
 }
 
@@ -333,12 +291,9 @@ uint32_t SystemManager::getFreeHeap() {
     return (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
 }
 
-void SystemManager::getCpuLoads(uint8_t &core0, uint8_t &core1) {
-    int load0 = -1;
-    int load1 = -1;
-    parseRunTimeStats(load0, load1, nullptr);
-    core0 = (load0 >= 0) ? (uint8_t)load0 : 0;
-    core1 = (load1 >= 0) ? (uint8_t)load1 : 0;
+void SystemManager::getCpuLoads(int &core0, int &core1) {
+    core0 = cpuLoad[0];
+    core1 = cpuLoad[1];
 }
 
 // ----------------------------------------------------

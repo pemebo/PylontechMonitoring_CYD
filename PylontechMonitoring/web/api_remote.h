@@ -2,6 +2,7 @@
 
 #include "api_core.h"
 #include <ArduinoJson.h>
+#include "../py_wifimanager.h"
 #include "../config.h"
 #include "../py_parser_pwr.h"
 #include "../py_cellstore.h"
@@ -12,31 +13,12 @@ extern HealthStatus health;
 extern PyMqtt py_mqtt;
 
 static bool isValidIPv4(const String& value) {
-    int part = 0;
-    int octet = 0;
-    int digits = 0;
-
-    for (size_t i = 0; i <= value.length(); i++) {
-        if (i == value.length() || value[i] == '.') {
-            if (digits == 0 || part >= 4) return false;
-            if (octet < 0 || octet > 255) return false;
-            part++;
-            octet = 0;
-            digits = 0;
-        } else if (value[i] >= '0' && value[i] <= '9') {
-            octet = octet * 10 + (value[i] - '0');
-            if (octet > 255) return false;
-            digits++;
-        } else {
-            return false;
-        }
-    }
-
-    return part == 4;
+    uint32_t parsed;
+    return WiFiManagerModule::parseIPv4(value, parsed);
 }
 
 static void apiRemoteGet() {
-    StaticJsonDocument<256> doc;
+    JsonDocument doc;
 
     doc["serverMode"] = config.remote.serverMode;
     doc["clientMode"] = config.remote.clientMode;
@@ -74,10 +56,10 @@ static void apiRemoteData() {
         }
     }
 
-    DynamicJsonDocument doc(16384);
+    JsonDocument doc;
     PwrBuffer *pwr = pwrUseA ? &pwrA : &pwrB;
 
-    JsonObject stack = doc.createNestedObject("stack");
+    JsonObject stack = doc["stack"].to<JsonObject>();
     stack["soc"] = pwr->stack.soc;
     stack["status"] = pwr->stack.status;
     stack["voltage_mV"] = pwr->stack.avgVoltage_mV;
@@ -86,11 +68,11 @@ static void apiRemoteData() {
     stack["batteryCount"] = pwr->stack.batteryCount;
     stack["last_update"] = config.lastPwrUpdate;
 
-    JsonArray modules = doc.createNestedArray("modules");
+    JsonArray modules = doc["modules"].to<JsonArray>();
     for (const auto &m : pwr->modules) {
         if (!m.present) continue;
 
-        JsonObject o = modules.createNestedObject();
+        JsonObject o = modules.add<JsonObject>();
         o["index"] = m.index;
         o["soc"] = m.soc;
         o["voltage_mV"] = m.voltage_mV;
@@ -122,13 +104,13 @@ static void apiRemoteData() {
     if (cellsModule > 0) {
         if ((size_t)cellsModule < cellStore.size() && cellStore[cellsModule].have) {
             const ModuleCellStore &store = cellStore[cellsModule];
-            JsonArray cells = doc.createNestedArray("cells");
-            JsonObject o = cells.createNestedObject();
+            JsonArray cells = doc["cells"].to<JsonArray>();
+            JsonObject o = cells.add<JsonObject>();
             o["module"] = store.moduleIndex > 0 ? store.moduleIndex : cellsModule;
 
-            JsonArray values = o.createNestedArray("cells");
+            JsonArray values = o["cells"].to<JsonArray>();
             for (const auto &cell : store.cells) {
-                JsonObject value = values.createNestedObject();
+                JsonObject value = values.add<JsonObject>();
                 value["v"] = cell.volt_mV;
                 value["soc"] = cell.soc;
             }
@@ -142,7 +124,7 @@ static void apiRemoteData() {
         const int dayKey = config.getCurrentDayKey();
         const bool todayValid = (dayKey >= 0 && st.dayKey == dayKey);
 
-        JsonObject stats = doc.createNestedObject("stats");
+        JsonObject stats = doc["stats"].to<JsonObject>();
         stats["module"] = cellsModule;
         stats["lastMax_mV"] = st.lastMax_mV;
         stats["lastMaxCell"] = bat ? st.lastMaxCell : 0;
@@ -163,7 +145,10 @@ static void apiRemoteData() {
     // Established convention (same as /api/dashboard and /api/health): report
     // the event count directly. The endpoint keeps NO state between requests,
     // so several clients can poll it concurrently without interfering.
-    doc["events"] = (int)health.events.size();
+    {
+        HealthLock lock(healthMutex);
+        doc["events"] = (int)health.events.size();
+    }
 
     String out;
     serializeJson(doc, out);
@@ -174,7 +159,7 @@ static void apiRemotePost() {
     if (!server.hasArg("plain"))
         return apiError(400, F("Missing body"));
 
-    StaticJsonDocument<256> req;
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain")))
         return apiError(400, F("Invalid JSON"));
 

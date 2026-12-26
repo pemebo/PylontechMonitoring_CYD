@@ -5,6 +5,7 @@ function sanitize(str){
 // Backend replies stay in English; map the known responses for DISPLAY only.
 var STAT_MSG_KEYS = {
     "STAT settings saved": "stat.msg_saved",
+    "STAT query interval must be at least 60 seconds": "stat.msg_interval_min",
     "Missing body": "stat.msg_missing_body",
     "Stale Statistics page: reload the UI (Ctrl+F5)": "stat.msg_stale"
 };
@@ -99,9 +100,9 @@ function statLoad() {
 
                 let row = document.createElement("tr");
                 row.innerHTML = `
-                    <td>${name}</td>
-                    <td><input value="${display}"></td>
-                    <td>${raw}</td>
+                    <td>${escHtml(name)}</td>
+                    <td><input value="${escHtml(display)}"></td>
+                    <td>${escHtml(raw)}</td>
                     <td>
                         <select>
                             <option value="0.0001">0.0001</option>

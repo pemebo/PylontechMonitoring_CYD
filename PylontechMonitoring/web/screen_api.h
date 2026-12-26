@@ -23,9 +23,9 @@ inline void registerScreenAPI() {
 
         // Sized for config + state + the read-only view block; a too-small
         // document silently truncates serializeJson output.
-        StaticJsonDocument<1024> doc;
+        JsonDocument doc;
 
-        JsonObject cfg = doc.createNestedObject("config");
+        JsonObject cfg = doc["config"].to<JsonObject>();
         cfg["enabled"]    = config.screen.enabled;
         cfg["touch"]      = config.screen.touch;
         cfg["brightness"] = config.screen.brightness;
@@ -39,7 +39,7 @@ inline void registerScreenAPI() {
         cfg["autoOff"]    = config.screen.autoOff;
         cfg["autoOffSec"] = config.screen.autoOffSec;
 
-        JsonObject st = doc.createNestedObject("state");
+        JsonObject st = doc["state"].to<JsonObject>();
         st["screenOn"] = display.isScreenOn();
         st["wifiOk"]   = screenWifiOk();
         st["timeValid"] = config.isSystemTimeValid();
@@ -47,7 +47,7 @@ inline void registerScreenAPI() {
         // Diagnostic view of the values the TFT actually renders. Read-only, and
         // only useful over the authenticated API: it shows whether a data source
         // (local battery frames or the remote poller) reached the display state.
-        JsonObject view = doc.createNestedObject("view");
+        JsonObject view = doc["view"].to<JsonObject>();
         view["hasData"]   = display.viewHasData();
         view["fresh"]     = display.viewIsConnected();
         view["ageMs"]     = display.viewDataAgeMs();
@@ -72,7 +72,7 @@ inline void registerScreenAPI() {
         if (!server.hasArg("plain"))
             return apiError(400, F("Missing body"));
 
-        StaticJsonDocument<512> req;
+        JsonDocument req;
         if (deserializeJson(req, server.arg("plain")))
             return apiError(400, F("Invalid JSON"));
 

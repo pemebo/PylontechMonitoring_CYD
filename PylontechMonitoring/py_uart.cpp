@@ -44,17 +44,22 @@ bool detectHubMode() {
     unsigned long start = millis();
     const unsigned long timeout = 10000; // listen for 2.5 seconds
 
-    String buffer = "";
+    // Nothing is stored: WiFi and web start at the same time and need the memory
+    size_t received = 0;
+    bool   sawAt    = false;
+    bool   sawEnd   = false;
+    char   previous = 0;
 
     while (millis() - start < timeout) {
         while (Serial2.available()) {
             char c = Serial2.read();
-            buffer += c;
+            received++;
+            if (c == '@') sawAt = true;
+            if (c == '$' && previous == '$') sawEnd = true;
+            previous = c;
 
             // Heuristic: hub PWR frame always contains '@' and '$$'
-            if (buffer.indexOf("@") >= 0 &&
-                buffer.indexOf("$$") >= 0 &&
-                buffer.length() > 200) {
+            if (sawAt && sawEnd && received > 200) {
 
                 Log(LOG_INFO, "UART: Hub frame detected → HUB mode");
                 return true;
@@ -69,11 +74,22 @@ bool detectHubMode() {
 
 
 // ---------------------------------------------------------
+void PyUart::openPort(int baud) {
+    Serial2.begin(baud, SERIAL_8N1, rxPin, txPin);
+
+    // A write to flash stops the reception, and the 128 bytes of the hardware
+    // queue fill up in 11 ms at 115200. end() drops the handler, so set it here.
+    Serial2.onReceiveError([this](hardwareSerial_error_t error) {
+        if (error == UART_FIFO_OVF_ERROR) bytesLost = true;
+    });
+}
+
+// ---------------------------------------------------------
 void PyUart::begin(int rx, int tx) {
     rxPin = rx;
     txPin = tx;
 
-    Serial2.begin(115200, SERIAL_8N1, rxPin, txPin);
+    openPort(115200);
     delay(50);
 
     Log(LOG_INFO, "UART: begin() RX=" + String(rxPin) + " TX=" + String(txPin));
@@ -100,8 +116,8 @@ void PyUart::begin(int rx, int tx) {
         Log(LOG_INFO, "UART: Starting in HUB mode (listen only)");
         commReady = true;      // wir brauchen kein wakeUpConsole()
         busy = false;
-        frameReady = false;
         frameValid = false;
+        started = true;
         return;                // IMPORTANT: skip stack initialization
     }
 
@@ -113,13 +129,13 @@ void PyUart::begin(int rx, int tx) {
 
     commReady     = false;
     busy          = false;
-    frameReady    = false;
     frameValid    = false;
     lastCommand   = "";
-    lastRawFrame  = "";
+    setLastRawFrame("");
     g_invalidCount = 0;
 
     wakeUpConsole();
+    started = true;
 }
 
 // ---------------------------------------------------------
@@ -129,7 +145,7 @@ void PyUart::switchBaud(int newRate) {
     delay(20);
     Serial2.end();
     delay(20);
-    Serial2.begin(newRate, SERIAL_8N1, rxPin, txPin);
+    openPort(newRate);
     delay(20);
 }
 
@@ -281,7 +297,6 @@ bool PyUart::sendCommandAndReadSerialResponse(const char* cmd) {
 // return would otherwise leave Task 1 spinning forever on isBusy() while the
 // scheduler stalls. Call this from every catch path around sendCommandImpl().
 void PyUart::abortFrame() {
-    frameReady = false;
     frameValid = false;
     busy = false;
 }
@@ -306,10 +321,22 @@ bool PyUart::sendCommandImpl(const char* cmd) {
     lastCommand = String(cmd);
 
     busy       = true;
-    frameReady = false;
     frameValid = false;
+    bytesLost  = false;
 
-    if (!sendCommandAndReadSerialResponse(cmd)) {
+    bool answered = sendCommandAndReadSerialResponse(cmd);
+
+    // Ask again at once: the next query can be half an hour away. Only for the
+    // commands that read data, because a console command can change the battery.
+    if (answered && bytesLost &&
+        (lastCommand == "pwr" || lastCommand.startsWith("bat ") || lastCommand.startsWith("stat "))) {
+        Log(LOG_WARN, "UART: bytes lost during reception, asking again: " + lastCommand);
+        while (Serial2.available()) Serial2.read();
+        bytesLost = false;
+        answered  = sendCommandAndReadSerialResponse(cmd);
+    }
+
+    if (!answered) {
         busy = false;
         g_invalidCount++;
 
@@ -327,15 +354,23 @@ bool PyUart::sendCommandImpl(const char* cmd) {
     // A streamed datalist dump was forwarded to the SD exporter chunk by chunk;
     // it is not a PWR/BAT frame, so do not buffer/validate it.
     if (lastCommand.startsWith("datalist")) {
+        if (bytesLost) Log(LOG_ERROR, "UART: bytes lost during the datalist export, the file is incomplete");
         g_invalidCount = 0;
         busy = false;
-        frameReady = false;
         frameValid = false;
         return true;
     }
 
-    lastRawFrame = String(g_szRecvBuff);
-    frameReady   = true;
+    setLastRawFrame(g_szRecvBuff);
+
+    // The battery answers, so this is not a communication failure: drop the
+    // frame and wait for the next query.
+    if (bytesLost) {
+        Log(LOG_WARN, "UART: bytes lost during reception, frame dropped");
+        busy = false;
+        return false;
+    }
+
     frameValid   = isValidFrame(lastRawFrame);
 
     if (!frameValid) {
@@ -446,9 +481,6 @@ bool PyUart::sendCommandImpl(const char* cmd) {
                 statParserModuleIndex = moduleIndex;
             }
         }
-
-        // Frame already processed → do not parse again
-        frameReady = false;
     }
 
 
@@ -489,7 +521,35 @@ bool PyUart::sendCommand(const char* cmd) {
 }
 
 // ---------------------------------------------------------
-String PyUart::getFrame() {
-    frameReady = false;
+void PyUart::setLastRawFrame(String frame) {
+    std::lock_guard<std::mutex> lock(frameMutex);
+    lastRawFrame = std::move(frame);
+
+    if (expectedCommand.length() > 0 && lastCommand == expectedCommand) {
+        expectedResponse = lastRawFrame;
+        responseArrived = expectedResponse.length() == lastRawFrame.length();
+    }
+}
+
+String PyUart::getLastRawFrame() const {
+    std::lock_guard<std::mutex> lock(frameMutex);
     return lastRawFrame;
+}
+
+void PyUart::expectResponse(const String& cmd) {
+    std::lock_guard<std::mutex> lock(frameMutex);
+    expectedCommand  = cmd;
+    expectedResponse = String();
+    responseArrived  = false;
+}
+
+bool PyUart::takeResponse(const String& cmd, String& response) {
+    std::lock_guard<std::mutex> lock(frameMutex);
+    if (!responseArrived || cmd != expectedCommand) return false;
+
+    response = std::move(expectedResponse);
+    expectedCommand  = String();
+    expectedResponse = String();
+    responseArrived  = false;
+    return true;
 }

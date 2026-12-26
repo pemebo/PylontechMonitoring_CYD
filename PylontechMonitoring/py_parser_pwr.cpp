@@ -1,5 +1,6 @@
 #include "py_parser_pwr.h"
 #include "py_log.h"
+#include "py_text.h"
 #include "config.h"
 #include "py_uart.h"
 
@@ -24,29 +25,6 @@ ParsedHubData lastParsedHub;
 
 // External battery mode (must exist somewhere in your code)
 extern BatteryMode g_batteryMode;
-
-// ---------------------------------------------------------
-// Helper: trim whitespace
-// ---------------------------------------------------------
-static String trimWS(const String& s) {
-    String r = s;
-    r.trim();
-    return r;
-}
-
-// ---------------------------------------------------------
-// Helper: true when the token is a plain integer (optional leading '-').
-// An empty, sign-only or non-numeric value is treated as "absent", never as a
-// number: the '-' placeholder must not become 0 and fail the voltage gate.
-// ---------------------------------------------------------
-static bool isIntegerToken(const String& s) {
-    size_t start = (s.length() > 0 && s[0] == '-') ? 1 : 0;
-    if (start >= s.length()) return false;   // empty or lone sign, no digits
-    for (size_t i = start; i < s.length(); i++) {
-        if (!isDigit(s[i])) return false;
-    }
-    return true;
-}
 
 // ---------------------------------------------------------
 // Helper: split by whitespace
@@ -118,6 +96,83 @@ ParseResult parsePwrFrame(const String& raw,
     }
 }
 
+// State columns that a module reports as text
+static const char *const ALARM_FIELDS[] = {
+    "Volt.St", "Curr.St", "Temp.St", "B.V.St", "B.T.St", "M.T.St", "SysAlarm.St"
+};
+
+// True if the value of this column can only come from lost bytes
+static bool isDamagedValue(const String& column, const String& value) {
+    if (column == "Base.St") return isBrokenState(value);
+    for (const char *field : ALARM_FIELDS) {
+        if (column != field) continue;
+        return isBrokenState(value) || value == "Charge" || value == "Dischg" ||
+               value == "Idle" || value == "Absent";
+    }
+    return false;
+}
+
+// Columns of a module row, with the date and time joined in one
+static std::vector<String> splitRow(const String& line, int timeIndex) {
+    std::vector<String> cols = splitWS(line);
+
+    if (timeIndex >= 0 && cols.size() > (size_t)timeIndex + 1) {
+        String datePart = cols[timeIndex];
+        String timePart = cols[timeIndex + 1];
+
+        bool looksLikeDate = (datePart.indexOf('-') > 0 || datePart.indexOf('/') > 0);
+        bool looksLikeTime = (timePart.indexOf(':') > 0);
+
+        if (looksLikeDate && looksLikeTime) {
+            cols[timeIndex] = datePart + " " + timePart;
+            cols.erase(cols.begin() + timeIndex + 1);
+        }
+    }
+    return cols;
+}
+
+// Number of the first module row that is damaged, 0 if none. Two rows mixed by
+// lost bytes can have enough columns, but then a state is not in its place.
+static size_t findDamagedRow(const std::vector<String>& lines, const std::vector<String>& header) {
+    int    timeIndex  = -1;
+    size_t firstValue = 1;   // after the number, or after Address, Stack and Module
+    for (size_t h = 0; h < header.size(); h++) {
+        if (header[h] == "Time")   timeIndex  = h;
+        if (header[h] == "Module") firstValue = h + 1;
+    }
+
+    int previous = 0;
+    for (size_t i = 1; i < lines.size(); i++) {
+        std::vector<String> cols = splitRow(lines[i], timeIndex);
+        if (cols.empty()) continue;
+        if (!isIntegerToken(cols[0])) {
+            if (isRowRemainder(cols[0])) return i;
+            continue;   // not a module row
+        }
+
+        if (header[0] == "Power") {
+            int index = cols[0].toInt();
+            if (index <= previous) return i;
+            previous = index;
+        }
+
+        // The row of an absent module can be shorter, but it has no values
+        size_t absent = std::find(cols.begin(), cols.end(), String("Absent")) - cols.begin();
+        if (absent < cols.size()) {
+            for (size_t c = firstValue; c < absent; c++) {
+                if (cols[c] != "-") return i;
+            }
+            continue;
+        }
+        if (cols.size() != header.size()) return i;
+
+        for (size_t c = 0; c < header.size(); c++) {
+            if (isDamagedValue(header[c], cols[c])) return i;
+        }
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------
 // Common: split frame into lines and header
 // ---------------------------------------------------------
@@ -157,6 +212,12 @@ static bool splitFrameLinesAndHeader(const String& raw,
     header = splitWS(lines[0]);
     if (header.size() < 3) {
         Log(LOG_WARN, "PWR parser: header too small");
+        return false;
+    }
+
+    size_t damaged = findDamagedRow(lines, header);
+    if (damaged > 0) {
+        Log(LOG_WARN, "PWR parser: incomplete frame dropped (line " + String(damaged) + ")");
         return false;
     }
 
@@ -284,6 +345,7 @@ static bool healthFieldBad(const String &s) {
     return true;
 }
 
+// The caller holds healthMutex.
 static void addHealthEvent(int module, const String &text) {
     HealthEvent e;
     e.time   = config.getCurrentDateTimeString();
@@ -296,19 +358,15 @@ static void addHealthEvent(int module, const String &text) {
 }
 
 static void evaluateModuleHealth(const std::vector<BatteryModule>& modulesOut, bool withEvents) {
-    health.modules.clear();
-    health.okModules.clear();
-    health.warnModules.clear();
-    health.errorModules.clear();
-    health.stackCellMin = 0;
-    health.stackCellMax = 0;
-    health.stackCellDiff = 0;
-    health.stackCellDiffMax = 0;
+    // Both tasks get here: Task 1 with a new frame, Task 2 with the web reset.
+    HealthLock lock(healthMutex);
+
+    // Built aside and swapped in at the end, so that running out of memory
+    // halfway keeps the previous summary.
+    HealthStatus next;
+    next.modules.reserve(modulesOut.size());
 
     // Alarm fields: any value other than "Normal" flags the module as Error.
-    static const char *ALARM_FIELDS[] = {
-        "Volt.St", "Curr.St", "Temp.St", "B.V.St", "B.T.St", "M.T.St", "SysAlarm.St"
-    };
     const size_t ALARM_FIELD_COUNT = sizeof(ALARM_FIELDS) / sizeof(ALARM_FIELDS[0]);
 
     for (auto &m : modulesOut) {
@@ -332,13 +390,13 @@ static void evaluateModuleHealth(const std::vector<BatteryModule>& modulesOut, b
                 mh.cellMin = low / 1000.0f;
                 mh.cellMax = high / 1000.0f;
                 mh.cellDiff = mh.cellMax - mh.cellMin;
-                if (mh.cellDiff > health.stackCellDiffMax)
-                    health.stackCellDiffMax = mh.cellDiff;
+                if (mh.cellDiff > next.stackCellDiffMax)
+                    next.stackCellDiffMax = mh.cellDiff;
 
-                if (health.stackCellMin == 0 || mh.cellMin < health.stackCellMin)
-                    health.stackCellMin = mh.cellMin;
-                if (mh.cellMax > health.stackCellMax)
-                    health.stackCellMax = mh.cellMax;
+                if (next.stackCellMin == 0 || mh.cellMin < next.stackCellMin)
+                    next.stackCellMin = mh.cellMin;
+                if (mh.cellMax > next.stackCellMax)
+                    next.stackCellMax = mh.cellMax;
             }
         }
 
@@ -428,34 +486,45 @@ static void evaluateModuleHealth(const std::vector<BatteryModule>& modulesOut, b
 
         if (modError) {
             mh.status = "Error";
-            health.errorModules.push_back(idx);
+            next.errorModules.push_back(idx);
         }
         else if (modWarn) {
             mh.status = "Warning";
-            health.warnModules.push_back(idx);
+            next.warnModules.push_back(idx);
         }
         else {
             mh.status = "OK";
-            health.okModules.push_back(idx);
+            next.okModules.push_back(idx);
         }
 
-        health.modules.push_back(mh);
+        next.modules.push_back(mh);
     }
 
-    health.stackCellDiff = health.stackCellMax - health.stackCellMin;
+    next.stackCellDiff = next.stackCellMax - next.stackCellMin;
 
-    if (!health.errorModules.empty()) {
-        health.color = "red";
-        health.strongestMessage = "Error in modules";
+    if (!next.errorModules.empty()) {
+        next.color = "red";
+        next.strongestMessage = "Error in modules";
     }
-    else if (!health.warnModules.empty()) {
-        health.color = "yellow";
-        health.strongestMessage = "Warning in modules";
+    else if (!next.warnModules.empty()) {
+        next.color = "yellow";
+        next.strongestMessage = "Warning in modules";
     }
     else {
-        health.color = "green";
-        health.strongestMessage = "OK";
+        next.color = "green";
+        next.strongestMessage = "OK";
     }
+
+    health.modules.swap(next.modules);
+    health.okModules.swap(next.okModules);
+    health.warnModules.swap(next.warnModules);
+    health.errorModules.swap(next.errorModules);
+    health.stackCellMin     = next.stackCellMin;
+    health.stackCellMax     = next.stackCellMax;
+    health.stackCellDiff    = next.stackCellDiff;
+    health.stackCellDiffMax = next.stackCellDiffMax;
+    health.strongestMessage = next.strongestMessage;
+    health.color            = next.color;
 }
 
 // Re-evaluate the current health summary from the last PWR frame.
@@ -463,6 +532,19 @@ static void evaluateModuleHealth(const std::vector<BatteryModule>& modulesOut, b
 // without generating events (withEvents=false).
 void refreshHealthFromSnapshot() {
     evaluateModuleHealth(currentPwrModules(), false);
+}
+
+// Double buffer, then module status and events (shared by both modes)
+static void publishPwrFrame(const BatteryStack& stack, const std::vector<BatteryModule>& modules) {
+    PwrBuffer* target = pwrUseA ? &pwrB : &pwrA;
+    target->stack   = stack;
+    target->modules = modules;
+    pwrUseA = !pwrUseA;
+
+    // Task 2 reads the frame and its health when the number changes, so change
+    // it last. The destructor also runs when the evaluation runs out of memory.
+    struct Announce { ~Announce() { pwrFrameSeq = pwrFrameSeq + 1; } } announce;
+    evaluateModuleHealth(modules, true);
 }
 
 // ---------------------------------------------------------
@@ -498,22 +580,8 @@ static ParseResult parsePwrFrameStackMode(const String& raw,
 
     for (size_t i = 1; i < lines.size(); i++) {
 
-        std::vector<String> cols = splitWS(lines[i]);
+        std::vector<String> cols = splitRow(lines[i], timeIndex);
         if (cols.empty()) continue;
-
-        // Merge date + time if split
-        if (timeIndex >= 0 && cols.size() > (size_t)timeIndex + 1) {
-            String datePart = cols[timeIndex];
-            String timePart = cols[timeIndex + 1];
-
-            bool looksLikeDate = (datePart.indexOf('-') > 0 || datePart.indexOf('/') > 0);
-            bool looksLikeTime = (timePart.indexOf(':') > 0);
-
-            if (looksLikeDate && looksLikeTime) {
-                cols[timeIndex] = datePart + " " + timePart;
-                cols.erase(cols.begin() + timeIndex + 1);
-            }
-        }
 
         if (cols.size() < header.size()) continue;
 
@@ -628,15 +696,7 @@ static ParseResult parsePwrFrameStackMode(const String& raw,
     // Web UI data
     lastParsedStack   = stackOut;
 
-    // Double buffer
-    PwrBuffer* target = pwrUseA ? &pwrB : &pwrA;
-    target->stack   = stackOut;
-    target->modules = modulesOut;
-    pwrUseA = !pwrUseA;
-    pwrFrameSeq++;
-
-    // Health evaluation: module status + transition-triggered events
-    evaluateModuleHealth(modulesOut, true);
+    publishPwrFrame(stackOut, modulesOut);
     flushHealthHistory();
 
     Log(LOG_INFO, "PWR parser (STACK): parsed " + String(count) + " modules");
@@ -683,22 +743,8 @@ static ParseResult parsePwrFrameHubMode(const String& raw,
 
     for (size_t i = 1; i < lines.size(); i++) {
 
-        std::vector<String> cols = splitWS(lines[i]);
+        std::vector<String> cols = splitRow(lines[i], timeIndex);
         if (cols.empty()) continue;
-
-        // Merge date + time if split
-        if (timeIndex >= 0 && cols.size() > (size_t)timeIndex + 1) {
-            String datePart = cols[timeIndex];
-            String timePart = cols[timeIndex + 1];
-
-            bool looksLikeDate = (datePart.indexOf('-') > 0 || datePart.indexOf('/') > 0);
-            bool looksLikeTime = (timePart.indexOf(':') > 0);
-
-            if (looksLikeDate && looksLikeTime) {
-                cols[timeIndex] = datePart + " " + timePart;
-                cols.erase(cols.begin() + timeIndex + 1);
-            }
-        }
 
         if (cols.size() < header.size()) continue;
 
@@ -861,15 +907,7 @@ static ParseResult parsePwrFrameHubMode(const String& raw,
     // Web UI data
     lastParsedStack   = stackOut;
 
-    // Double buffer
-    PwrBuffer* target = pwrUseA ? &pwrB : &pwrA;
-    target->stack   = stackOut;
-    target->modules = modulesOut;
-    pwrUseA = !pwrUseA;
-    pwrFrameSeq++;
-
-    // Health evaluation (reuse same logic, now across all modules)
-    evaluateModuleHealth(modulesOut, true);
+    publishPwrFrame(stackOut, modulesOut);
     flushHealthHistory();
 
     Log(LOG_INFO, "PWR parser (HUB): parsed " + String(totalModules) + " modules");

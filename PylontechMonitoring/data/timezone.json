@@ -9,7 +9,7 @@
     {"city": "Athens",   "tz": "Europe/Athens",   "posix": "EET-2EEST-3,M3.5.0/03:00:00,M10.5.0/04:00:00"},
     {"city": "Moscow",   "tz": "Europe/Moscow",   "posix": "MSK-3"},
     {"city": "Lisbon",   "tz": "Europe/Lisbon",   "posix": "WET0WEST-1,M3.5.0/01:00:00,M10.5.0/02:00:00"},
-    {"city": "Dublin",   "tz": "Europe/Dublin",   "posix": "IST-1GMT0,M3.5.0/01:00:00,M10.5.0/02:00:00"},
+    {"city": "Dublin",   "tz": "Europe/Dublin",   "posix": "GMT0IST-1,M3.5.0/01:00:00,M10.5.0/02:00:00"},
     {"city": "Oslo",     "tz": "Europe/Oslo",     "posix": "CET-1CEST-2,M3.5.0/02:00:00,M10.5.0/03:00:00"},
     {"city": "Stockholm","tz": "Europe/Stockholm","posix": "CET-1CEST-2,M3.5.0/02:00:00,M10.5.0/03:00:00"},
     {"city": "Helsinki", "tz": "Europe/Helsinki", "posix": "EET-2EEST-3,M3.5.0/03:00:00,M10.5.0/04:00:00"},
@@ -30,8 +30,8 @@
     {"city": "Anchorage",    "tz": "America/Anchorage", "posix": "AKST+9AKDT+8,M3.2.0/02:00:00,M11.1.0/02:00:00"},
     {"city": "Phoenix",      "tz": "America/Phoenix",   "posix": "MST+7"},
     {"city": "Toronto",      "tz": "America/Toronto",   "posix": "EST+5EDT+4,M3.2.0/02:00:00,M11.1.0/02:00:00"},
-    {"city": "Vancouver",    "tz": "America/Vancouver", "posix": "PST+8PDT+7,M3.2.0/02:00:00,M11.1.0/02:00:00"},
-    {"city": "Mexico City",  "tz": "America/Mexico_City","posix": "CST+6CDT+5,M4.1.0/02:00:00,M10.5.0/02:00:00"},
+    {"city": "Vancouver",    "tz": "America/Vancouver", "posix": "MST+7"},
+    {"city": "Mexico City",  "tz": "America/Mexico_City","posix": "CST+6"},
     {"city": "Sao Paulo",    "tz": "America/Sao_Paulo", "posix": "BRT+3"},
     {"city": "Buenos Aires", "tz": "America/Argentina/Buenos_Aires", "posix": "ART+3"},
     {"city": "Santiago",     "tz": "America/Santiago", "posix": "CLT+4CLST+3,M9.1.6/24:00:00,M4.1.6/24:00:00"},
@@ -52,7 +52,7 @@
     {"city": "Seoul",     "tz": "Asia/Seoul",     "posix": "KST-9"},
     {"city": "Jakarta",   "tz": "Asia/Jakarta",   "posix": "WIB-7"},
     {"city": "Manila",    "tz": "Asia/Manila",    "posix": "PST-8"},
-    {"city": "Tehran",    "tz": "Asia/Tehran",    "posix": "IRST-3:30IRDT-4:30,M3.3.0/24:00:00,M9.3.0/24:00:00"}
+    {"city": "Tehran",    "tz": "Asia/Tehran",    "posix": "IRST-3:30"}
   ],
 
     "Australia": [
@@ -64,14 +64,14 @@
   "Pacific": [
     {"city": "Honolulu", "tz": "Pacific/Honolulu", "posix": "HST+10"},
     {"city": "Auckland", "tz": "Pacific/Auckland", "posix": "NZST-12NZDT-13,M9.5.0/02:00:00,M4.1.0/03:00:00"},
-    {"city": "Fiji",     "tz": "Pacific/Fiji",     "posix": "FJT-12FJST-13,M11.1.0/02:00:00,M1.2.0/03:00:00"}
+    {"city": "Fiji",     "tz": "Pacific/Fiji",     "posix": "FJT-12"}
   ],
 
     "Africa": [
     {"city": "Johannesburg","tz": "Africa/Johannesburg","posix": "SAST-2"},
-    {"city": "Cairo",       "tz": "Africa/Cairo",      "posix": "EET-2"},
+    {"city": "Cairo",       "tz": "Africa/Cairo",      "posix": "EET-2EEST-3,M4.5.5/00:00:00,M10.5.4/24:00:00"},
     {"city": "Nairobi",     "tz": "Africa/Nairobi",    "posix": "EAT-3"},
-    {"city": "Casablanca",  "tz": "Africa/Casablanca", "posix": "UTC+1"}
+    {"city": "Casablanca",  "tz": "Africa/Casablanca", "posix": "WET0"}
   ],
 
     "GMT": [

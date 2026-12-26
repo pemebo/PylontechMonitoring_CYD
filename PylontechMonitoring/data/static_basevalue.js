@@ -5,6 +5,7 @@ function sanitize(str){
 // Backend replies stay in English; map the known responses for DISPLAY only.
 var BV_MSG_KEYS = {
     "PWR settings saved": "bv.msg_saved",
+    "PWR query interval must be at least 10 seconds": "bv.msg_interval_min",
     "Missing body": "bv.msg_missing_body",
     "Invalid JSON": "bv.msg_invalid_json"
 };
@@ -95,11 +96,11 @@ function pwrLoad() {
                 // Render table
                 let row = document.createElement("tr");
                 row.innerHTML = `
-                    <td>${name}</td>
-                    <td><input id="disp_${name}" value="${display}"></td>
-                    <td>${raw}</td>
+                    <td>${escHtml(name)}</td>
+                    <td><input id="disp_${escHtml(name)}" value="${escHtml(display)}"></td>
+                    <td>${escHtml(raw)}</td>
                     <td>
-                        <select id="fac_${name}">
+                        <select id="fac_${escHtml(name)}">
                             <option value="0.0001">0.0001</option>
                             <option value="0.001">0.001</option>
                             <option value="0.01">0.01</option>
@@ -111,7 +112,7 @@ function pwrLoad() {
                         </select>
                     </td>
                     <td>
-                        <select id="unit_${name}">
+                        <select id="unit_${escHtml(name)}">
                             <option value=""></option>
                             <option value="V">V</option>
                             <option value="A">A</option>
@@ -121,7 +122,7 @@ function pwrLoad() {
                             <option value="timestamp">timestamp</option>
                         </select>
                     </td>
-                    <td><input type="checkbox" id="mqtt_${name}"></td>
+                    <td><input type="checkbox" id="mqtt_${escHtml(name)}"></td>
                 `;
                 table.appendChild(row);
 

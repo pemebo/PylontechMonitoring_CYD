@@ -112,7 +112,7 @@ static void handleApiBatCells() {
 
         String raw = (v0 && i < v0->size()) ? (*v0)[i] : String();
 
-        DynamicJsonDocument doc(256);
+        JsonDocument doc;
         JsonObject o = doc.to<JsonObject>();
 
         o["name"]        = name;
@@ -145,7 +145,7 @@ static void handleApiBatSet() {
         return;
     }
 
-    DynamicJsonDocument req(16384);
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain"))) {
         server.send(400, "text/plain", "Invalid JSON");
         return;

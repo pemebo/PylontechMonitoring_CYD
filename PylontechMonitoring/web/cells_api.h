@@ -2,6 +2,7 @@
 #include <ArduinoJson.h>
 #include <vector>
 #include "api_core.h"
+#include "auth.h"
 #include "../config.h"
 #include "../py_parser_pwr.h"
 #include "../py_cellstore.h"
@@ -21,20 +22,20 @@ inline void registerCellsAPI() {
         if (config.remote.clientMode)
             return apiError(409, F("Cells view is disabled in client mode"));
 
-        DynamicJsonDocument doc(8192);
+        JsonDocument doc;
         doc["enableBat"] = config.battery.enableBat;
         doc["intervalBat"] = config.battery.intervalBat;
         doc["batLoading"] = py_scheduler.isBatLoading();
 
-        JsonArray mods = doc.createNestedArray("modules");
+        JsonArray mods = doc["modules"].to<JsonArray>();
         for (auto &m : currentPwrModules()) {
             if (!m.present) continue;
 
-            JsonObject o = mods.createNestedObject();
+            JsonObject o = mods.add<JsonObject>();
             o["index"]  = m.index;
 
-            JsonArray volts = o.createNestedArray("voltages");
-            JsonArray socs  = o.createNestedArray("socs");
+            JsonArray volts = o["voltages"].to<JsonArray>();
+            JsonArray socs  = o["socs"].to<JsonArray>();
 
             if ((size_t)m.index < cellStore.size() && cellStore[m.index].have) {
                 for (auto &c : cellStore[m.index].cells) {
@@ -52,7 +53,9 @@ inline void registerCellsAPI() {
     // ---------------------------------------------------------
     // POST /api/cells/load  (send "bat N" per present module)
     // ---------------------------------------------------------
+    // Public, but only for the device's own pages and non-browser clients.
     apiPost("/api/cells/load", []() {
+        if (isForeignRequest()) return authFail();
         if (config.remote.clientMode) {
             return apiError(409, F("Cells view is disabled in client mode"));
         }

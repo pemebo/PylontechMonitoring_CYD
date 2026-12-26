@@ -1051,20 +1051,8 @@ void PyDisplay::drawStatusClock() {
     // HH:MM (local, DST-aware like the rest of the UI) while the system time
     // is valid, otherwise a placeholder. Only repaints when the string changed,
     // so it repaints at most once per minute.
-    time_t now = time(nullptr);
-    char buf[16];
-    if (now > 1700000000) {
-        time_t localNow = now;
-        if (config.timezone.startsWith("Europe/"))
-            localNow = now + config.getDSTOffsetForTimezone();
-        struct tm ti;
-        localtime_r(&localNow, &ti);
-        snprintf(buf, sizeof(buf), "%02d:%02d", ti.tm_hour, ti.tm_min);
-    } else {
-        snprintf(buf, sizeof(buf), "--:--");
-    }
-
-    String timeStr = String(buf);
+    String timeStr = config.getCurrentTimeString();
+    if (timeStr.isEmpty()) timeStr = "--:--";
     if (timeStr == lastTimeStr) return;
     lastTimeStr = timeStr;
 
@@ -1186,9 +1174,10 @@ void PyDisplay::drawStatusRow(int16_t y, int slot) {
             value = String(SystemManager::getFreeHeap() / 1024) + " KB";
             break;
         case 15: { // CPU load per core
-            uint8_t c0 = 0, c1 = 0;
+            int c0, c1;
             SystemManager::getCpuLoads(c0, c1);
-            value = "c0 " + String(c0) + "% c1 " + String(c1) + "%";
+            value = "c0 " + (c0 >= 0 ? String(c0) : String("-")) +
+                    "% c1 " + (c1 >= 0 ? String(c1) : String("-")) + "%";
             break;
         }
         case 16: // Firmware version

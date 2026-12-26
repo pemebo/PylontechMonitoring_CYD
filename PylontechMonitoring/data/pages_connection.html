@@ -1,5 +1,10 @@
 <h2 data-i18n="conn.settings">Settings</h2>
 
+<!-- Shown only while the factory password is in use; it never blocks -->
+<div id="password_warning" style="display:none; background:#663300; color:#ffcc66; border-left:4px solid #ffaa00; padding:10px; margin-bottom:12px;" data-i18n="conn.password_default_warning">
+    This device still uses the factory password, which is public. Change it in "Config password", at the end of this page.
+</div>
+
 <!-- LANGUAGE --------------------------------------------------------- -->
 <div class="conn-box">
     <div class="conn-header" data-i18n="conn.language">Language</div>
@@ -44,6 +49,37 @@
         </div>
 
         <div id="wifi_msg" class="msg"></div>
+    </div>
+</div>
+
+
+<!-- ACCESS POINT ----------------------------------------------------- -->
+<div class="conn-box wifi-box">
+    <div class="conn-header wifi-header" data-i18n="conn.ap_title">Access point (AP)</div>
+    <div class="conn-body">
+
+        <div><span data-i18n="conn.ap_network">AP network:</span> <span id="ap_ssid"></span></div>
+
+        <label><input type="checkbox" id="ap_enabled" onchange="apToggle()"> <span data-i18n="conn.ap_protect">Protect the AP with a password</span></label>
+
+        <div id="ap_password_box" style="display:none;">
+            <table class="conn-table">
+                <tr>
+                    <td data-i18n="conn.password">Password:</td>
+                    <td><input type="text" id="ap_password" autocomplete="off" autocapitalize="none" spellcheck="false"></td>
+                </tr>
+            </table>
+            <div style="font-size:12px; color:#ccc; margin-top:4px;" data-i18n="conn.ap_password_hint">
+                8 to 63 characters, without accents. Leave blank to keep the stored password.
+            </div>
+        </div>
+
+        <div style="font-size:12px; color:#ccc; margin-top:4px;" data-i18n="conn.ap_restart_hint">
+            If the AP is active, saving a change restarts it and you must reconnect.
+        </div>
+
+        <button id="ap_save" class="btn-save" onclick="apSave()" data-i18n="conn.save" disabled>Save</button>
+        <div id="ap_msg" class="msg"></div>
     </div>
 </div>
 
@@ -175,7 +211,7 @@
         <div id="time_msg" class="msg"></div>
 
 		<!-- Current Server -->
-        <h4 data-i18n="conn.server_heading">Server</h4>
+        <h4 data-i18n="conn.server_heading">Server in use</h4>
         <div id="ntp_current">–</div>
 
     </div>
@@ -197,19 +233,19 @@
             <table class="conn-table">
                 <tr>
                     <td data-i18n="conn.ip_address">IP Address:</td>
-                    <td><input type="text" id="ip_addr"></td>
+                    <td><input type="text" id="ip_addr" placeholder="192.168.1.50"></td>
                 </tr>
                 <tr>
                     <td data-i18n="conn.subnet_mask">Subnet Mask:</td>
-                    <td><input type="text" id="ip_mask"></td>
+                    <td><input type="text" id="ip_mask" placeholder="255.255.255.0"></td>
                 </tr>
                 <tr>
                     <td data-i18n="conn.gateway">Gateway:</td>
-                    <td><input type="text" id="ip_gw"></td>
+                    <td><input type="text" id="ip_gw" placeholder="192.168.1.1"></td>
                 </tr>
                 <tr>
                     <td data-i18n="conn.dns">DNS:</td>
-                    <td><input type="text" id="ip_dns"></td>
+                    <td><input type="text" id="ip_dns" placeholder="192.168.1.1"></td>
                 </tr>
             </table>
         </div>
@@ -265,15 +301,13 @@
         <table class="conn-table">
             <tr>
                 <td data-i18n="conn.password">Password:</td>
-                <td><input type="password" id="cfg_password" maxlength="20"
-                           pattern="[A-Za-z0-9]{0,20}" autocomplete="off"></td>
+                <td><input type="password" id="cfg_password"
+                           pattern="[A-Za-z0-9]{8,20}" autocomplete="off"></td>
             </tr>
         </table>
 
         <div style="font-size:12px; color:#ccc; margin-top:4px;" data-i18n="conn.password_hint">
-            Required to access all pages except Dashboard and Log. Max. 20
-            alphanumeric characters. Leave blank to keep the current password.
-            Default: 12345.
+            8 to 20 alphanumeric characters. Leave blank to keep the current password.
         </div>
 
         <button class="btn-save" onclick="passwordSave()" data-i18n="conn.save">Save</button>
@@ -283,4 +317,4 @@
 </div>
 
 
-<script src="/static_connection.js?v=3"></script>
+<script src="/static_connection.js?v=9"></script>

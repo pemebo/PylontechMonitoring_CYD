@@ -1,6 +1,7 @@
 #pragma once
 #include <ArduinoJson.h>
 #include "api_core.h"
+#include "auth.h"
 #include "../config.h"
 #include "../py_parser_pwr.h"
 #include "../py_parser_stat.h"
@@ -20,14 +21,14 @@ inline void registerStatisticsAPI() {
         if (config.remote.clientMode)
             return apiError(409, F("Statistics view is disabled in client mode"));
 
-        DynamicJsonDocument doc(8192);
+        JsonDocument doc;
         doc["enableStat"] = config.battery.enableStat;
 
-        JsonArray mods = doc.createNestedArray("modules");
+        JsonArray mods = doc["modules"].to<JsonArray>();
         for (auto &m : currentPwrModules()) {
             if (!m.present) continue;
             const StatSummary &sm = statSummary[m.index];
-            JsonObject o = mods.createNestedObject();
+            JsonObject o = mods.add<JsonObject>();
             o["index"]     = m.index;
             o["device"]    = sm.device;
             o["soh"]       = sm.soh;
@@ -49,7 +50,8 @@ inline void registerStatisticsAPI() {
     // ---------------------------------------------------------
     // POST /api/statistics/load  (send "stat N" per present module)
     // ---------------------------------------------------------
-    apiPost("/api/statistics/load", []() {
+    // Every call queues commands without a limit, so it asks for the password.
+    apiPostAuth("/api/statistics/load", []() {
         if (config.remote.clientMode)
             return apiError(409, F("Statistics view is disabled in client mode"));
 

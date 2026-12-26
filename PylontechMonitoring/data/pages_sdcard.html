@@ -227,14 +227,14 @@ async function sdUpload() {
 
 function sdDelete(fullPath) {
     if (!confirm(t("sd.confirm_delete").replace("{path}", fullPath))) return;
-    fetch('/fm/delete?file=' + encodeURIComponent(fullPath))
+    fetch('/fm/delete?file=' + encodeURIComponent(fullPath), { method: 'POST' })
     .then(r => { if (!r.ok) throw new Error(r.status); sdLoad(); })
     .catch(err => alert(t("sd.err_delete_failed") + err.message));
 }
 
 function sdDeleteAll() {
     if (!confirm(t("sd.confirm_delete_all").replace("{path}", sdPath))) return;
-    fetch('/fm/deleteall?path=' + encodeURIComponent(sdPath))
+    fetch('/fm/deleteall?path=' + encodeURIComponent(sdPath), { method: 'POST' })
     .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(res => {
         if (res.failed > 0) alert(t("sd.err_delete_all_some").replace("{n}", res.failed));

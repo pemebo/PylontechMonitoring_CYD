@@ -104,7 +104,7 @@ static void handleApiPwrBase() {
         String raw = "";
         if (i < lastParserValues.size()) raw = lastParserValues[i];
 
-        DynamicJsonDocument doc(256);
+        JsonDocument doc;
         JsonObject o = doc.to<JsonObject>();
 
         o["name"]        = name;
@@ -137,14 +137,20 @@ static void handleApiPwrSet() {
         return;
     }
 
-    DynamicJsonDocument req(16384);
+    JsonDocument req;
     if (deserializeJson(req, server.arg("plain"))) {
         server.send(400, "text/plain", "Invalid JSON");
         return;
     }
 
+    JsonVariant intervalValue = req["config"]["intervalPwr"];
+    if (!intervalValue.isNull() && intervalValue.as<long>() < (long)MIN_INTERVAL_PWR_MS) {
+        server.send(400, "text/plain", "PWR query interval must be at least 10 seconds");
+        return;
+    }
+
     // CONFIG
-    config.battery.intervalPwr = req["config"]["intervalPwr"] | config.battery.intervalPwr;
+    config.battery.intervalPwr = intervalValue | config.battery.intervalPwr;
     config.battery.useFahrenheit = req["config"]["useFahrenheit"] | config.battery.useFahrenheit;
 
     // MQTT

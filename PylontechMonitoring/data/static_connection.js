@@ -3,6 +3,7 @@
 // -------------------------------------------------------------
 function initConnectionPage() {
     wifiLoadStatus();
+    apLoad();
     mqttLoad();
     remoteLoad();
     tzLoad();
@@ -10,6 +11,7 @@ function initConnectionPage() {
     ipLoad();
     restartLoad();
     languageLoad();
+    passwordLoad();
 }
 
 // -------------------------------------------------------------
@@ -21,15 +23,23 @@ function initConnectionPage() {
 // -------------------------------------------------------------
 var SERVER_MSG_KEYS = {
     "Connecting…": "conn.msg_connecting",
+    "Access point saved": "conn.msg_ap_saved",
+    "AP password required": "conn.msg_ap_password_required",
+    "AP password must be 8-63 printable ASCII characters": "conn.msg_ap_password_format",
     "MQTT saved": "conn.msg_mqtt_saved",
     "Time saved": "conn.msg_time_saved",
     "Network saved": "conn.msg_network_saved",
+    "Invalid IP address": "conn.msg_ip_invalid",
+    "Invalid subnet mask": "conn.msg_mask_invalid",
+    "The gateway must be another address of the same network": "conn.msg_gateway_invalid",
+    "Invalid DNS server": "conn.msg_dns_invalid",
     "Password saved": "conn.msg_password_saved",
     "Password unchanged": "conn.msg_password_unchanged",
     "Automatic restart saved": "conn.msg_restart_saved",
     "Missing body": "conn.msg_missing_body",
     "Invalid JSON": "conn.msg_invalid_json",
     "SSID missing": "conn.msg_ssid_missing",
+    "Min 8 characters": "conn.msg_min_8",
     "Max 20 characters": "conn.msg_max_20",
     "Only alphanumeric characters (A-Z a-z 0-9)": "conn.msg_alnum",
     "Time must be in HH:MM format (00-23 / 00-59)": "conn.msg_time_format",
@@ -153,53 +163,49 @@ function wifiScan() {
             let nets = data.nets || [];
 
             // Remove duplicates → keep strongest signal
-            let best = {};
+            let best = new Map();
             nets.forEach(n => {
-                if (!best[n.ssid] || n.rssi > best[n.ssid].rssi) {
-                    best[n.ssid] = n;
+                if (!best.has(n.ssid) || n.rssi > best.get(n.ssid).rssi) {
+                    best.set(n.ssid, n);
                 }
             });
 
             // Convert to array + sort
-            let list = Object.values(best).sort((a, b) => b.rssi - a.rssi);
+            let list = Array.from(best.values()).sort((a, b) => b.rssi - a.rssi);
 
-            // Generate HTML
-            let html = "";
-
-            list.forEach(n => {
-                html += `
-                    <div class="wifi-entry">
-
-                        <div class="wifi-row">
-                            <span class="wifi-ssid">${n.ssid}</span>
-                            <span class="wifi-signal">${n.rssi} dBm</span>
-                        </div>
-
-                        <div class="wifi-row">
-                            <input type="password" id="pass_${n.ssid}" placeholder="${t("conn.enter_password")}">
-                            <button onclick="wifiConnectScan('${n.ssid}')">${t("conn.connect")}</button>
-                        </div>
-
-                    </div>
-                `;
-            });
-
-            document.getElementById("wifi_scanlist").innerHTML = html;
+            document.getElementById("wifi_scanlist").replaceChildren(...list.map(wifiScanEntry));
         });
 }
 
+// Anyone nearby chooses the network name: it is only ever set as text, never
+// as HTML or inside an inline handler.
+function wifiScanEntry(n) {
+    const make = (tag, cls, text) => {
+        const el = document.createElement(tag);
+        if (cls) el.className = cls;
+        if (text !== undefined) el.textContent = text;
+        return el;
+    };
 
-function wifiSelectAndConnect(ssid) {
-    document.getElementById("wifi_ssid").value = ssid;
-    document.getElementById("wifi_pass").value = "";
-    document.getElementById("wifi_manual").checked = true;
-    wifiToggleManual();
+    const info = make("div", "wifi-row");
+    info.append(make("span", "wifi-ssid", n.ssid), make("span", "wifi-signal", n.rssi + " dBm"));
+
+    const pass = make("input");
+    pass.type = "password";
+    pass.placeholder = t("conn.enter_password");
+
+    const connect = make("button", "", t("conn.connect"));
+    connect.addEventListener("click", () => wifiConnectScan(n.ssid, pass.value));
+
+    const login = make("div", "wifi-row");
+    login.append(pass, connect);
+
+    const entry = make("div", "wifi-entry");
+    entry.append(info, login);
+    return entry;
 }
 
-
-function wifiConnectScan(ssid) {
-    let pass = document.getElementById("pass_" + ssid).value;
-
+function wifiConnectScan(ssid, pass) {
     let data = {
         ssid: ssid,
         pass: pass
@@ -224,6 +230,68 @@ function wifiToggleManual() {
     box.style.display = document.getElementById("wifi_manual").checked ? "block" : "none";
 }
 
+
+// -------------------------------------------------------------
+// Access point (optional password)
+// -------------------------------------------------------------
+// The stored password is never sent back: the API only tells whether one
+// exists, and an empty field keeps it. The server re-validates every save.
+var apHasPassword = false;
+
+function apLoad() {
+    fetch("/api/ap")
+        .then(r => r.json())
+        .then(j => {
+            apHasPassword = !!j.hasPassword;
+            document.getElementById("ap_ssid").textContent = j.ssid;
+            // Save stays disabled until the real state is known: saving an
+            // unloaded (unchecked) form would remove the protection.
+            document.getElementById("ap_save").disabled = false;
+            document.getElementById("ap_enabled").checked = !!j.passwordEnabled;
+            apToggle();
+        });
+}
+
+function apToggle() {
+    const on = document.getElementById("ap_enabled").checked;
+    document.getElementById("ap_password_box").style.display = on ? "block" : "none";
+}
+
+function apSave() {
+    const m = document.getElementById("ap_msg");
+    const enabled = document.getElementById("ap_enabled").checked;
+    const pass = enabled ? document.getElementById("ap_password").value : "";
+
+    let err = "";
+    if (enabled && pass === "" && !apHasPassword) err = "conn.msg_ap_password_required";
+    else if (pass !== "" && !/^[\x20-\x7E]{8,63}$/.test(pass)) err = "conn.msg_ap_password_format";
+    if (err) {
+        m.style.color = "#ff4444";
+        m.textContent = t(err);
+        return;
+    }
+
+    // A restarting AP drops this page: never leave an old "saved" on screen.
+    m.textContent = "";
+
+    fetch("/api/ap", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ passwordEnabled: enabled, password: pass })
+    })
+    .then(r => r.text().then(txt => ({ ok: r.ok, txt: txt })))
+    .then(({ ok, txt }) => {
+        m.style.color = ok ? "#00ff00" : "#ff4444";
+        m.textContent = serverMsg(txt);
+        if (!ok) return;
+        if (pass !== "") apHasPassword = true;
+        document.getElementById("ap_password").value = "";
+    })
+    .catch(() => {
+        m.style.color = "#ff4444";
+        m.textContent = t("conn.err_no_response");
+    });
+}
 
 // -------------------------------------------------------------
 // MQTT
@@ -454,8 +522,8 @@ function timeLoad() {
             document.getElementById("ntp_manual").checked  = j.manual_ntp;
             document.getElementById("time_manual").checked = j.manual_mode;
 
-   // Manual NTP input field: always pool.ntp.org
-    document.getElementById("ntp_server").value = "pool.ntp.org";
+            // The user's own server, also while another one is in use
+            document.getElementById("ntp_server").value = j.server;
 
             // Manual Time fields
             document.getElementById("time_date").value = j.manual_date;
@@ -471,8 +539,8 @@ function timeLoad() {
             // tzRegionChanged will repopulate cities and restore saved timezone
             tzRegionChanged();
 
-            // Store and display API server
-            CURRENT_NTP_SERVER = j.server;
+            // Store and display the server in use
+            CURRENT_NTP_SERVER = j.server_in_use || "\u2013";
             document.getElementById("ntp_current").textContent = CURRENT_NTP_SERVER;
 
             // Enable modes (UI only, must NOT overwrite ntp_current)
@@ -508,6 +576,7 @@ function timeSave() {
         const m = document.getElementById("time_msg");
         m.style.color = ok ? "#00ff00" : "#ff4444";
         m.textContent = serverMsg(txt);
+        if (ok) timeLoad();
     });
 }
 
@@ -564,15 +633,36 @@ function ipSave() {
 // -------------------------------------------------------------
 // Config Password
 // -------------------------------------------------------------
+// A failed check must not look like a changed password: retry a few times.
+function passwordLoad(retries = 3) {
+    fetch("/api/password")
+        .then(r => {
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+        })
+        .then(j => passwordWarn(j.isDefault === true))
+        .catch(() => {
+            if (retries > 0) setTimeout(() => passwordLoad(retries - 1), 3000);
+        });
+}
+
+// Informative only: the factory password keeps working until it is changed.
+function passwordWarn(show) {
+    const w = document.getElementById("password_warning");
+    if (w) w.style.display = show ? "block" : "none";   // null once the user left the page
+}
+
 function passwordSave() {
     let pass = document.getElementById("cfg_password").value.trim();
 
-    if (pass.length > 20 || (pass.length > 0 && !/^[A-Za-z0-9]+$/.test(pass))) {
+    if (pass.length > 0 && !/^[A-Za-z0-9]{8,20}$/.test(pass)) {
         const m = document.getElementById("password_msg");
         m.style.color = "#ff4444";
         m.textContent = t("conn.err_password_charset");
         return;
     }
+
+    document.getElementById("password_msg").textContent = "";
 
     fetch("/api/password", {
         method: "POST",
@@ -585,6 +675,12 @@ function passwordSave() {
         m.style.color = ok ? "#00ff00" : "#ff4444";
         m.textContent = serverMsg(txt);
         document.getElementById("cfg_password").value = "";
+        if (ok && pass.length > 0) passwordWarn(false);
+    })
+    .catch(() => {
+        const m = document.getElementById("password_msg");
+        m.style.color = "#ff4444";
+        m.textContent = t("conn.err_no_response");
     });
 }
 
@@ -643,6 +739,7 @@ function restartSave() {
 // -------------------------------------------------------------
 window.addEventListener("load", () => {
     wifiLoadStatus();
+    apLoad();
     mqttLoad();
     remoteLoad();
     tzLoad();
@@ -650,6 +747,7 @@ window.addEventListener("load", () => {
     ipLoad();
     restartLoad();
     languageLoad();
+    passwordLoad();
 
     document.getElementById("tz_region").addEventListener("change", tzRegionChanged);
     document.getElementById("tz_city").addEventListener("change", tzCityChanged);

@@ -1,14 +1,14 @@
 # AGENTS.md — Pylontech Monitoring ESP32
 
 ## Project Overview
-ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batteries via RS-232 console port and exposes data over WiFi (web UI + MQTT). **No Makefile, no PlatformIO, no CI, no tests** — pure Arduino IDE project.
+ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batteries via RS-232 console port and exposes data over WiFi (web UI + MQTT). **No Makefile, no PlatformIO, no CI** — pure Arduino IDE project.
 
 ## Code Conventions
 - **All code comments must be in English** — never Spanish. Spanish is only allowed in user-facing i18n content (`dict.es` in `data/static_i18n.js`, the ES half of `tr("en","es")` pairs). Applies to firmware, web handlers, JS, HTML and CSS.
 
 ## Build & Flash
 - **Arduino IDE only** — open `PylontechMonitoring.ino`
-- **Vendored libraries** in `libraries/`: ArduinoJson, PubSubClient, Time, NTPClient, ESP8266TimerInterrupt, Misc, TFT_eSPI
+- **Vendored libraries** in `libraries/`: ArduinoJson, PubSubClient. TFT_eSPI is not vendored: it is installed in the Arduino libraries folder
   - These must also be placed in the Arduino IDE's `libraries/` folder for compilation
 - **Partition scheme**: `partitions/pylontech_ota_spiffs.csv` (dual OTA + 512KB SPIFFS)
 - **Flash over WiFi** (OTA) is supported — no USB cable needed after initial flash
@@ -24,7 +24,7 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
   - `PartitionScheme=huge_app` only raises the **compile-time check** to 3 MB. The real flashed table comes from the sketch-root `partitions.csv` (prebuild hook), verified in `partitions.bin`: app0 `0x10000/0x1B0000`, app1 `0x1C0000/0x1B0000`, spiffs `0x370000/0x90000`. With the plain `esp32:esp32:esp32` FQBN the boards.txt default check ("Maximum is 1310720") fails with `text section exceeds available space in board` even though the image fits the real 1,769,472-byte app0 partition. `--build-property build.partitions=<csv path>` is **ignored** on core 3.x; do not pass it.
   - **Never override `build.extra_flags`.** `--build-property build.extra_flags=...` **replaces** the core flag set instead of extending it: it drops `-DARDUINO_*`, `-DESP32`, `-DCORE_DEBUG_LEVEL`, `-DARDUINO_RUNNING_CORE`, `-DARDUINO_USB_CDC_ON_BOOT=0`, inflates the image by ~43 KB for identical sources (1 438 736 B vs 1 481 680 B) and makes the panel come up as a **uniform white screen with no text**, surviving cold boot and every runtime re-init (root-caused 2026-12-13). The `-I$(pwd)/PylontechMonitoring` include it used to carry is unnecessary: the sketch folder is already in the include path and `TFT_eSPI.cpp` compiles from `<build>/sketch` (verified with `compile_commands.json` + `-dM` preflight: `TFT_INVERSION_ON`, `USE_HSPI_PORT`, `LOAD_FONT2` and the CYD pins all resolve correctly with the plain recipe).
   - Reference image sizes with this recipe at core 3.3.11: current tree 1 453 952 B; the v0.96 release asset (`PylontechMonitoring-v0.96.bin`) is 1 427 936 B and was also built with 3.3.11.
-  - **`vTaskGetRunTimeStats` is NOT in the prebuilt `libfreertos.a`** of the official cores (verified 2.0.17 and 3.0.7, all 112 SDK archives), despite `configGENERATE_RUN_TIME_STATS=1` in the SDK header. `py_systemmanager.cpp` therefore carries a clearly-marked disable: `parseRunTimeStats()` reports -1 (unknown) and the high-frequency esp_timer is not created. Re-enable the commented call when building with a core that ships the symbol.
+  - **The CPU load needs core 3.3.11 or another one with run time stats**: `sampleCpuLoad()` (`py_systemmanager.cpp`) calls `ulTaskGetIdleRunTimeCounterForCore()`. Its symbols are in the prebuilt `libfreertos.a` of 3.3.11 and were missing in 2.0.17 and 3.0.7, where the sketch no longer links
   The fresh app image lands in `~/.cache/arduino/sketches/<hash>/PylontechMonitoring.ino.bin` (`<hash>` = CID of the sketch sources; `ls -dt ~/.cache/arduino/sketches/*/` shows the newest). Verify it's the right build by **mtime**, not by content: `stat -c '%y %n' ~/.cache/arduino/sketches/*/PylontechMonitoring.ino.bin` must be newer than the moment you started the compile. Do NOT use `strings <bin> | grep -c <token>` to prove a build unless `<token>` is a real string literal in the firmware: short tokens that exist only as numeric constants or in comments are folded/absent, so the check returns 0 for a perfectly correct build. To prove a specific code change is inside the image, grep for a string literal you just added or changed, e.g. `strings <bin> | grep -c 'Module data, Cells data'`.
 - **DANGER**: `PylontechMonitoring/build/esp32.esp32.esp32/PylontechMonitoring.ino.bin` is an **old Arduino-IDE artifact** — never flash it via OTA. Doing so on 2026-09-23 downgraded the device to a pre-pin-fix build (TX=22/RX=35, German logs) and the battery stopped connecting. Always OTA the artifact produced by the CLI compile above.
 - **OTA upload** (Basic Auth `admin:<configPassword>`, filename must contain `Pylontech` and end in `.bin`):
@@ -35,7 +35,7 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
   Device reboots after `OK`. Verify battery recovery after ~40 s with `curl -u admin:<pass> http://<esp-ip>/api/dashboard` (`battery.overview.soc != null`).
 
 ## Architecture (3 FreeRTOS Tasks)
-- **Task 1 (Core 1, priority 2)** — Real-time UART pipeline: `Scheduler → UART → Parser → frameQueue`
+- **Task 1 (Core 1, priority 2)** — Real-time UART pipeline: `Scheduler → UART → Parser → double buffer`
   - Battery pins (CYD): **RX=22, TX=27** on the **CN1** connector (defined via `BAT_RX_PIN`/`BAT_TX_PIN` in `py_uart.h`) — **confirmed working with the real battery 2026-09-20** (loopback-validated first); previously TX=22/RX=35 on P3
   - Baud rate auto-detection supported
 - **Task 2 (Core 0, priority 1)** — Everything else: Scheduler loop, MQTT publish, Webserver, WiFi manager, Display
@@ -43,7 +43,7 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
 - **`loop()` is empty** — all logic runs in tasks. Do not add code to `loop()`.
 
 ## Entry Point & Flow
-- `PylontechMonitoring.ino:setup()` — boot sequence: config load → queues → UART → scheduler → WiFi → MQTT → SPIFFS → webserver → create tasks
+- `PylontechMonitoring.ino:setup()` — boot sequence: config load → scheduler → WiFi → MQTT → SPIFFS → webserver → display → SD → create tasks. Task 1 then opens the battery UART (14 to 32 s); nothing in `setup()` may wait for the battery
 - `PylontechMonitoring.ino:240` — initial scheduler command: `"pwr"`
 - Scheduler cycles through PWR/BAT/STAT commands at configurable intervals (defaults: 60s / 5min / 30min)
 
@@ -62,6 +62,9 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
 - **`data/`** — HTML/CSS/JS pages served from SPIFFS (index.html, layout.html, pages_*.html, static_*.js, static_style.css, timezone.json)
 - **`web/`** — C++ header files with route handlers and API endpoints for the webserver
 - OTA firmware update available via web UI
+- `GET` handlers must never change anything: cross-site requests are only rejected for other methods (`isForeignRequest()` in `web/auth.h`)
+- Never insert data (battery, WiFi, file or user text) into HTML strings or inline handlers without `escHtml()` (global, `static_i18n.js`); prefer `textContent`
+- ArduinoOTA (Arduino IDE network port 3232) is off by default; switch in the Update page (NVS `aota_en`), protected by the config password
 
 ### i18n — MANDATORY for every new/changed field or button
 - **Rule**: any new field, label, button, dropdown option, placeholder, table header, tooltip, alert/confirm or message added or modified in the web UI **must ship its text in BOTH English and Spanish**.
@@ -78,7 +81,7 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
 - **PWR** — Power data: voltage, current, temperature, SOC per module
 - **BAT** — Cell data: individual cell voltages (Vlow, Vhigh, Vdiff)
 - **STAT** — Statistics: module health info
-- Battery modes: **STACK** (daisy-chain) or **HUB** (with hub/Masterhub addressing)
+- Battery modes: **STACK** (daisy-chain) or **HUB** (with hub/Masterhub addressing). HUB is incomplete: only the `pwr` queued at boot is read, nothing reads the frames the hub sends later. It needs a real hub to test
 - Cell diff warnings: 100mV (warn), 150mV (error) — configurable
 - **Stack SOC policy (`computeStackSoc` in `py_parser_pwr.cpp`)**: rounded mean of per-module SOCs for every stack status.
 
@@ -111,8 +114,8 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
 - `pwrA/pwrB`, `batA/batB`, `statA/statB` — double-buffered parsed data
 - `pwrUseA/batUseA/statUseA` — buffer swap flags
 - `g_batteryMode` — BatteryMode enum (UNKNOWN/STACK/HUB)
+- `health` — shared by both tasks: take `HealthLock lock(healthMutex)` for every access. It is not recursive; copy what is needed and release it before network, NVS, SD or display work. The last battery frame has its own lock inside `PyUart`
 - `health` — HealthStatus struct for module health tracking
-- `mqttQueue`, `frameQueue`, `rtWakeQueue` — FreeRTOS queues
 
 ## Common Pitfalls
 - **Do not add to `loop()`** — it's intentionally empty; all logic is in FreeRTOS tasks
@@ -126,7 +129,7 @@ ESP32 Arduino firmware that monitors Pylontech US2000B/C, US3000C, US5000 batter
 - **SPIFFS must be populated** before web UI works — upload `data/` via filemanager AP mode
 - **SPIFFS upload pitfall (2026-10-04)** — `POST /fm/upload` (Basic Auth, field `file`) can silently fail: an upload launched while the device is still rebooting after an OTA returns empty and the file is lost, so the device keeps serving a STALE web asset (e.g. an old `static_i18n.js` missing keys → the whole UI renders untranslated). **After every upload, verify `md5sum` local == device.** Note `pages_*.html` are password-protected, so the verification `curl` needs `-u admin:<pass>` or it reports a false DIFF (401/redirect body).
 - **Library vendoring** — `libraries/` folder is local; Arduino IDE needs them in its own libraries path too
-- **NVS chunking** — field config JSON is split into 1500-byte chunks (max 50) due to NVS string limits
+- **NVS chunking** — field configs and the health history are split into 1500-byte chunks (max 50) due to NVS string limits, in `<prefix>_<n>`. `saveJsonChunked()` writes nothing when the text is unchanged; otherwise it writes a complete copy to `<prefix>b_<n>`, marks it with `<prefix>_new`, rewrites the text from it and drops the copy. Never delete the text while there is no marked copy
 - **Display module** (`py_display.cpp/h`) — ILI9341 240x320 via TFT_eSPI, pins: **CS=15, DC=2, RST=-1, MOSI=13, SCLK=14, MISO=12, BL=21**. `display.begin()` called in `PylontechMonitoring.ino:273` before FreeRTOS tasks. **Working config confirmed 2026-09-12**
 - **Touch XPT2046 (CYD ESP32-2432S028R)** — the touch controller has its OWN SPI bus, NOT the display SPI: **CLK=25, MOSI=32, MISO=39, CS=33, IRQ=36**. Read via bit-bang in `py_display.cpp` (manufacturer style: 8-bit cmd → 6µs settle → clear BUSY → 16-bit read >>4; CMD 0x90/0xD0/0xB0/0xC0). Calibration stored in NVS namespace `touch` (`ver` key invalidates stale state). **Pitfall**: GPIO36 is an input-only RTC pin — `pinMode(36, INPUT)` MUST run on every boot (before the "already calibrated" early return) or `digitalRead(36)` returns a spurious LOW that latches the touch as permanently pressed. Working config confirmed 2026-09-16
 - **Touch wake vs. auto power-off (fixed 2026-11-29)** — `processTouchEvents()` may wake the panel **only when its drain actually received an event**. It runs at the head of Task 2, which loops ~1 ms, so an unconditional `if (!screenOn) setScreenOn(true)` re-lit the backlight 1 ms after the auto power-off had turned it off; because `setScreenOn(true)` also resets `lastTouchTime`, the 30 s inactivity window restarted forever. Symptom: the screen never powers off on its own and the log shows no touch line at all. On-device proof of the correct behaviour: `TOUCH wake (panel was off)` on a dark-screen tap (its coordinate is dropped, so it never navigates), `TOUCH raw=(…) cal=(…)` for taps that navigate, and auto-off firing ~30 s after the last touch.
@@ -169,6 +172,7 @@ py_scheduler.cpp/h         — command queue, periodic polling
 py_parser_pwr.cpp/h        — PWR frame parser
 py_parser_bat.cpp/h        — BAT cell data parser
 py_parser_stat.cpp/h       — STAT frame parser
+py_text.h                  — Text helpers shared by the parsers
 py_mqtt.cpp/h              — MQTT + Home Assistant discovery
 py_wifimanager.cpp/h       — WiFi AP/STA, scan, connection
 wp_webserver.cpp/h         — Web server (ESP32WebServer)

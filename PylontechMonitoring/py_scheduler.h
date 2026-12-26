@@ -16,15 +16,10 @@ public:
     void enqueue(const String& cmd);
     bool tryEnqueueBatBatch(const std::vector<String>& commands);
 
-    // Datalist command for the history export (high priority)
-    void enqueueDatalistHistory(int module);
-
     bool   hasQueuedCommand() const;
     bool   isBatLoading() const;
     String popNextCommand();
     void   markCommandFinished();
-
-    unsigned long lastCommandFinished = 0;
 
 private:
     struct QueuedCommand {
@@ -44,6 +39,7 @@ private:
     unsigned long lastBat  = 0;
     unsigned long lastStat = 0;
 
+    bool batteryReady    = false;   // the battery UART has started
     bool initialPwrDone  = false;
     bool initialBatDone  = false;
     bool initialStatDone = false;

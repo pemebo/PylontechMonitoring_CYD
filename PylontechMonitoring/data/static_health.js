@@ -53,15 +53,15 @@ function loadHealth() {
             data.modules.forEach(m => {
                 let row = document.createElement("tr");
                 row.innerHTML = `
-                    <td>${m.index}</td>
-                    <td>${statusLabel(m.status)}</td>
+                    <td>${escHtml(m.index)}</td>
+                    <td>${escHtml(statusLabel(m.status))}</td>
                     <td>${m.tempMax.toFixed(2)}°C</td>
                     <td>${m.cellMin.toFixed(3)}V</td>
                     <td>${m.cellMax.toFixed(3)}V</td>
                     <td>${m.cellDiff.toFixed(3)}V</td>
-                    <td>${fmtToday(m.todayMin, m.todayMinCell, m.todayMinTime)}</td>
-                    <td>${fmtToday(m.todayMax, m.todayMaxCell, m.todayMaxTime)}</td>
-                    <td>${fmtDeltaToday(m.deltaToday, m.deltaTodayTime)}</td>
+                    <td>${escHtml(fmtToday(m.todayMin, m.todayMinCell, m.todayMinTime))}</td>
+                    <td>${escHtml(fmtToday(m.todayMax, m.todayMaxCell, m.todayMaxTime))}</td>
+                    <td>${escHtml(fmtDeltaToday(m.deltaToday, m.deltaTodayTime))}</td>
                 `;
                 tbody.appendChild(row);
             });
@@ -73,9 +73,9 @@ function loadHealth() {
             (data.events || []).forEach(e => {
                 let row = document.createElement("tr");
                 row.innerHTML = `
-                    <td>${e.date}</td>
-                    <td>${e.module}</td>
-                    <td>${eventLabel(e.event)}</td>
+                    <td>${escHtml(e.date)}</td>
+                    <td>${escHtml(e.module)}</td>
+                    <td>${escHtml(eventLabel(e.event))}</td>
                 `;
                 etbody.appendChild(row);
             });
@@ -96,7 +96,7 @@ function loadHealth() {
 // Reset Health History
 // ---------------------------------------------------------
 function healthReset() {
-    fetch("/api/health/reset")
+    fetch("/api/health/reset", { method: "POST" })
         .then(r => {
             if (!r.ok) {
                 alert(t("health.err_reset_auth"));

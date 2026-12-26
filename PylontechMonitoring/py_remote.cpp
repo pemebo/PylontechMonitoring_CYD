@@ -160,7 +160,7 @@ void applyCellStats(JsonObjectConst stats, int moduleIndex) {
 // cellsModule > 0 means the request asked for that module's cell payload
 // (`?module=N`); every other request carries only the general snapshot.
 bool applyResponse(const String &body, int cellsModule) {
-    DynamicJsonDocument doc(16384);
+    JsonDocument doc;
     DeserializationError error = deserializeJson(doc, body);
     if (error) {
         Log(LOG_WARN, String("Remote: invalid JSON: ") + error.c_str());

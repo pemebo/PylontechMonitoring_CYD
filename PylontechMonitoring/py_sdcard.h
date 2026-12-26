@@ -85,7 +85,6 @@ public:
     String getExportStatusJson();
 
     // Public getters for export state (used by web API)
-    ExportState getExportState() const { return exportState; }
     ExportKind getExportKind() const { return exportKind; }
     bool isExporting() const {
         return exportState == ExportState::RUNNING || exportState == ExportState::SCHEDULED;

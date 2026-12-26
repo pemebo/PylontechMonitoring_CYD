@@ -297,7 +297,7 @@ function loadStatistics(state) {
             (d.modules || []).forEach(function (m) {
                 const row = document.createElement("tr");
                 row.innerHTML =
-                    "<td>M" + m.index + "</td>" +
+                    "<td>M" + escHtml(m.index) + "</td>" +
                     "<td>" + fmtStat(m.soh) + " %</td>" +
                     "<td>" + fmtStat(m.cycles) + "</td>" +
                     "<td>" + (m.capAh >= 0 ? m.capAh.toFixed(1) : "--") + " Ah</td>" +
@@ -350,11 +350,11 @@ function loadModules(state) {
                 const stStatus = statusLabel(st.status) || "—";
                 header.innerHTML =
                     t("mod.hdr_batt_soc") + " <b>" + (isNaN(st.soc) ? "--" : st.soc) + " %</b>" +
-                    " &nbsp; " + t("mod.hdr_status") + " <b>" + stStatus + "</b>" +
+                    " &nbsp; " + t("mod.hdr_status") + " <b>" + escHtml(stStatus) + "</b>" +
                     " &nbsp; " + t("mod.hdr_voltage") + " <b>" + fmtNum(st.voltage_mV / 1000, 2) + " V</b>" +
                     " &nbsp; " + t("mod.hdr_current") + " <b>" + fmtNum(st.current_mA / 1000, 2) + " A</b>" +
                     " &nbsp; " + t("mod.hdr_modules") + " <b>" + (isNaN(st.batteryCount) ? "--" : st.batteryCount) + "</b>" +
-                    (st.last_update ? " &nbsp; " + t("mod.hdr_update") + " " + st.last_update : "");
+                    (st.last_update ? " &nbsp; " + t("mod.hdr_update") + " " + escHtml(st.last_update) : "");
             }
 
             const tbody = document.querySelector("#modules_table tbody");
@@ -365,9 +365,9 @@ function loadModules(state) {
                 const baseSt = statusLabel(m.baseSt) || "--";
                 const row = document.createElement("tr");
                 row.innerHTML =
-                    "<td>M" + m.index + "</td>" +
-                    "<td>" + baseSt + "</td>" +
-                    "<td>" + m.soc + " %</td>" +
+                    "<td>M" + escHtml(m.index) + "</td>" +
+                    "<td>" + escHtml(baseSt) + "</td>" +
+                    "<td>" + escHtml(m.soc) + " %</td>" +
                     "<td>" + (m.voltage_mV / 1000).toFixed(2) + " V</td>" +
                     "<td>" + (m.current_mA / 1000).toFixed(2) + " A</td>" +
                     "<td>" + fmtTemp(m.temperature_mC) + "</td>" +
@@ -404,7 +404,7 @@ function renderCellsTable(tblId, d, mode, state) {
 
     (d.modules || []).forEach(function (m) {
         const row = document.createElement("tr");
-        let html = "<td>M" + m.index + "</td>";
+        let html = "<td>M" + escHtml(m.index) + "</td>";
 
         if (mode === "V") {
             // Same logic as the TFT CELLS screen: highlight the lowest cell

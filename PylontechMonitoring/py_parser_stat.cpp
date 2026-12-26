@@ -1,5 +1,6 @@
 #include "py_parser_stat.h"
 #include "py_log.h"
+#include "py_text.h"
 #include "py_uart.h"
 #include <utility>   // std::move — avoid deep-copy heap churn (bad_alloc fix)
 
@@ -7,15 +8,6 @@ extern PyUart py_uart;
 
 // Per-module STAT summary (index 1..MAX_MODULES)
 StatSummary statSummary[MAX_MODULES + 1];
-
-// ---------------------------------------------------------
-// Helper: trim whitespace
-// ---------------------------------------------------------
-static String trimWS(const String& s) {
-    String r = s;
-    r.trim();
-    return r;
-}
 
 // Look up a STAT field by lowercase name: exact match first, then substring.
 static String statFieldValue(const std::vector<StatField>& fields, const char* key) {

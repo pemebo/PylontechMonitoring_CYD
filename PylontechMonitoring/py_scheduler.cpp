@@ -47,7 +47,6 @@ void PyScheduler::begin(PyUart* u) {
     commandInFlightIsBat = false;
     batCommandsPending = 0;
     initialBatDone = false;
-    lastCommandFinished = 0;
     unlockQueue();
 
     bootTime = millis();
@@ -114,16 +113,6 @@ bool PyScheduler::tryEnqueueBatBatch(const std::vector<String>& commands) {
     return true;
 }
 
-void PyScheduler::enqueueDatalistHistory(int module) {
-    if (module <= 0) {
-        Log(LOG_WARN, "Scheduler: Invalid module for datalist history");
-        return;
-    }
-    String cmd = "datalist history " + String(module);
-    Log(LOG_INFO, "Scheduler: enqueue datalist history → " + cmd);
-    enqueue(cmd);
-}
-
 bool PyScheduler::hasQueuedCommand() const {
     lockQueue();
     bool queued = !queue.empty();
@@ -157,8 +146,6 @@ String PyScheduler::popNextCommand() {
 
 void PyScheduler::markCommandFinished() {
     lockQueue();
-    lastCommandFinished = millis();
-
     if (commandInFlight) {
         if (commandInFlightIsBat && batCommandsPending > 0) {
             batCommandsPending--;
@@ -182,16 +169,22 @@ void PyScheduler::loop() {
     if (config.remote.clientMode) return;
 
     // ---------------------------------------------------------
-    // UNKNOWN MODE → scheduler paused + logging every 30s
+    // BATTERY NOT READY YET → paused + logging every 30s
     // ---------------------------------------------------------
-    if (g_batteryMode == BatteryMode::UNKNOWN) {
-        static unsigned long lastLog = 0;
-        if (now - lastLog > 30000) {
-            Log(LOG_INFO, "Scheduler: UNKNOWN mode → waiting for UART detection");
-            lastLog = now;
+    // Task 1 detects and wakes the battery after setup(). The times below count
+    // from the moment it has finished. A link lost later does not stop them.
+    if (!batteryReady) {
+        if (!uart->hasStarted()) {
+            bootTime = lastPwr = lastBat = lastStat = now;
+
+            static unsigned long lastLog = 0;
+            if (now - lastLog > 30000) {
+                Log(LOG_INFO, "Scheduler: waiting for the battery UART");
+                lastLog = now;
+            }
+            return;
         }
-        vTaskDelay(500 / portTICK_PERIOD_MS);
-        return;
+        batteryReady = true;
     }
 
     // ---------------------------------------------------------
@@ -203,7 +196,12 @@ void PyScheduler::loop() {
             Log(LOG_INFO, "Scheduler: HUB mode active → no commands are sent");
             lastLog = now;
         }
-        vTaskDelay(1000 / portTICK_PERIOD_MS);
+        // The sequence below never runs in this mode, so ask for the Home
+        // Assistant discovery here, once the hub data is known.
+        if (!initialDiscoveryDone && !currentPwrModules().empty()) {
+            discoveryPwrNeeded   = true;
+            initialDiscoveryDone = true;
+        }
         return;
     }
 

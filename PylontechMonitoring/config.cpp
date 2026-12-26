@@ -3,7 +3,6 @@
 #include <ArduinoJson.h>
 #include <FS.h>
 #include <SPIFFS.h>
-#include <TimeLib.h>
 
 
 
@@ -13,6 +12,10 @@ AppConfig config;
 static const size_t CHUNK_SIZE = 1500;
 
 HealthStatus health;
+std::mutex healthMutex;
+// Keeps saving and wiping the stored history apart; both write to NVS, so they
+// must not hold healthMutex meanwhile. Always taken before healthMutex.
+static std::mutex healthStoreMutex;
 
 // Per-module cell "today" extremes (web Health + TFT CELLS screen)
 CellDayStats cellDayStats[MAX_MODULES + 1];
@@ -22,71 +25,109 @@ AppConfig::SdCardConfig sdCardConfig;
 
 
 // ----------------------------------------------------
-//  Helper: Save JSON in chunks
+//  Long texts in NVS, split into chunks
+//
+//  The text lives in "<prefix>_<n>", as in every earlier firmware. A save first
+//  writes a complete copy to "<prefix>b_<n>", marks it with "<prefix>_new", and
+//  only then rewrites the text from it. After a power cut the marked copy is the
+//  valid one and the next load or save finishes the job.
 // ----------------------------------------------------
+static const int MAX_CHUNKS = 50;
+
+static String chunkKey(const char* prefix, bool copy, int index) {
+    return String(prefix) + (copy ? "b_" : "_") + String(index);
+}
+
+static String readChunks(Preferences& p, const char* prefix, bool copy) {
+    String text;
+    for (int i = 0; i < MAX_CHUNKS; i++) {
+        String key = chunkKey(prefix, copy, i);
+        if (!p.isKey(key.c_str())) break;
+        text += p.getString(key.c_str(), "");
+    }
+    return text;
+}
+
+static bool writeChunk(Preferences& p, const char* prefix, bool copy, int index, const String& part) {
+    return part.length() > 0 &&
+           p.putString(chunkKey(prefix, copy, index).c_str(), part) == part.length();
+}
+
+static void removeChunks(Preferences& p, const char* prefix, bool copy) {
+    for (int i = 0; i < MAX_CHUNKS; i++) {
+        String key = chunkKey(prefix, copy, i);
+        if (p.isKey(key.c_str())) p.remove(key.c_str());
+    }
+}
+
+// Rewrite the text from a marked copy, then drop the copy. Returns false when the
+// copy has to stay as the valid text. Does nothing after a normal save.
+static bool finishChunkedSave(Preferences& p, const char* prefix) {
+    String marker = String(prefix) + "_new";
+
+    if (p.isKey(marker.c_str())) {
+        removeChunks(p, prefix, false);
+        for (int i = 0; i < MAX_CHUNKS; i++) {
+            String key = chunkKey(prefix, true, i);
+            if (!p.isKey(key.c_str())) break;
+            if (!writeChunk(p, prefix, false, i, p.getString(key.c_str(), ""))) {
+                removeChunks(p, prefix, false);   // no truncated text, no wasted space
+                return false;
+            }
+        }
+        p.remove(marker.c_str());
+        if (p.isKey(marker.c_str())) return false;
+    }
+
+    removeChunks(p, prefix, true);
+    return true;
+}
+
 void AppConfig::saveJsonChunked(const char* ns, const char* prefix, const String& json) {
-
-    Log(LOG_INFO, String("NVS-CHUNK: Saving JSON for namespace '") + ns + "', prefix '" + prefix + "'");
-    Log(LOG_INFO, String("NVS-CHUNK: JSON length = ") + json.length());
-
     Preferences p;
     p.begin(ns, false);
 
-    // Alte Chunks entfernen
-    for (int i = 0; i < 50; i++) {
-        String key = String(prefix) + "_" + i;
-        if (p.isKey(key.c_str())) {
-            p.remove(key.c_str());
-        }
+    // Normally the text is valid and the copy is written. If there was no room to
+    // finish an earlier save, the copy is valid and the text is written instead.
+    bool copyIsValid = !finishChunkedSave(p, prefix);
+    if (readChunks(p, prefix, copyIsValid) == json) {
+        p.end();
+        return;
     }
+    removeChunks(p, prefix, !copyIsValid);
 
+    bool ok = json.length() <= MAX_CHUNKS * CHUNK_SIZE;
     int index = 0;
-    int written = 0;
-
-    size_t len = json.length();
-
-    while (index * CHUNK_SIZE < len) {
-
-        size_t start = index * CHUNK_SIZE;
-        size_t end   = start + CHUNK_SIZE;
-        if (end > len) end = len;
-
-        String part;
-        part.reserve(CHUNK_SIZE);
-        for (size_t i = start; i < end; i++) {
-            part += json[i];
-        }
-
-        String key = String(prefix) + "_" + index;
-
-        bool ok = p.putString(key.c_str(), part);
-        if (!ok) {
-            Log(LOG_ERROR, String("NVS-CHUNK: FAILED writing chunk #") + index);
-            break;
-        }
-
-        index++;
-        written++;
+    for (size_t start = 0; ok && start < json.length(); start += CHUNK_SIZE, index++) {
+        size_t end = start + CHUNK_SIZE;
+        if (end > json.length()) end = json.length();
+        String part = json.substring(start, end);
+        ok = part.length() == end - start && writeChunk(p, prefix, !copyIsValid, index, part);
     }
 
-    Log(LOG_INFO, String("NVS-CHUNK: Total chunks written = ") + written);
-
+    if (ok) {
+        // The marker switches from one to the other in a single write
+        String marker = String(prefix) + "_new";
+        if (copyIsValid) p.remove(marker.c_str());
+        else             p.putUChar(marker.c_str(), 1);
+        ok = p.isKey(marker.c_str()) != copyIsValid;
+    }
+    finishChunkedSave(p, prefix);   // also drops whatever is not valid
     p.end();
+
+    if (ok) {
+        Log(LOG_INFO, String("NVS-CHUNK: saved '") + prefix + "', " + String((int)json.length()) +
+                      " bytes in " + String(index) + " chunks");
+    } else {
+        Log(LOG_ERROR, String("NVS-CHUNK: could not save '") + prefix + "', previous data kept");
+    }
 }
-// ----------------------------------------------------
-//  Helper: Load JSON from chunks
-// ----------------------------------------------------
+
 String AppConfig::loadJsonChunked(const char* ns, const char* prefix) {
     Preferences p;
-    p.begin(ns, true);
-
-    String json = "";
-    for (int i = 0; i < 50; i++) {
-        String key = String(prefix) + "_" + String(i);
-        if (!p.isKey(key.c_str())) break;
-        json += p.getString(key.c_str(), "");
-    }
-
+    p.begin(ns, false);
+    bool finished = finishChunkedSave(p, prefix);
+    String json = readChunks(p, prefix, !finished);
     p.end();
     return json;
 }
@@ -94,13 +135,22 @@ String AppConfig::loadJsonChunked(const char* ns, const char* prefix) {
 // ----------------------------------------------------
 //  Generate hostname from MAC address
 // ----------------------------------------------------
-String AppConfig::generateHostname() {
-    uint64_t mac = ESP.getEfuseMac();
-    uint16_t last = mac & 0xFFFF;
-
+static String hostnameFrom(uint16_t number) {
     char buf[32];
-    snprintf(buf, sizeof(buf), "pylontech-%04X", last);
+    snprintf(buf, sizeof(buf), "pylontech-%04X", number);
     return String(buf);
+}
+
+// The last two bytes of the MAC, in the order they are printed. The first ones
+// belong to the manufacturer and are the same in many devices.
+String AppConfig::generateHostname() {
+    uint64_t mac = ESP.getEfuseMac();   // first byte of the MAC in the lowest bits
+    return hostnameFrom(((mac >> 32) & 0xFF) << 8 | ((mac >> 40) & 0xFF));
+}
+
+// Name given up to version 0.97, made of the manufacturer bytes
+static String oldHostname() {
+    return hostnameFrom(ESP.getEfuseMac() & 0xFFFF);
 }
 
 // ----------------------------------------------------
@@ -157,83 +207,10 @@ int AppConfig::getCurrentMinutesOfDay() {
     return timeinfo.tm_hour * 60 + timeinfo.tm_min;
 }
 
-// Get DST offset for current timezone (Europe: last Sun Mar - last Sun Oct)
-int AppConfig::getDSTOffsetForTimezone() {
-    time_t now = time(nullptr);
-
-    // Use TimeLib for accurate date extraction
-    tmElements_t tm;
-    breakTime(now, tm);
-
-    int month = tm.Month;  // 1-12
-    int day = tm.Day;
-    int weekday = tm.Wday; // 0=Sunday, 1=Monday, etc.
-
-    // Europe timezones: DST is last Sunday of March to last Sunday of October
-    if (config.timezone.startsWith("Europe/")) {
-        // Check if in DST period
-        bool afterLastSunMarch = false;
-        bool beforeLastSunOct = true;
-
-        if (month >= 3 && month <= 4) {
-            // Check if after last Sunday of March
-            if (month == 3) {
-                // Calculate last Sunday of March
-                // March has 31 days. Last Sunday is when (31 - day) % 7 == 0
-                int daysUntilLastSunday = (weekday + 6) % 7;
-                int lastSunMarch = day + daysUntilLastSunday;
-                if (day >= lastSunMarch) afterLastSunMarch = true;
-            } else if (month == 4) {
-                afterLastSunMarch = true;
-            }
-        }
-
-        if (month >= 9 && month <= 10) {
-            // Check if before last Sunday of October
-            if (month == 9) {
-                beforeLastSunOct = true;
-            } else if (month == 10) {
-                // Calculate last Sunday of October
-                int daysUntilLastSunday = (weekday + 6) % 7;
-                int lastSunOct = day + daysUntilLastSunday;
-                if (day < lastSunOct) beforeLastSunOct = true;
-            }
-        }
-
-        return afterLastSunMarch && beforeLastSunOct ? 3600 : 0;
-    }
-
-    return 0;
-}
-
 bool AppConfig::isSystemTimeValid() {
     time_t now;
     time(&now);
     return (now > 1700000000); // > 2023-01-01
-}
-
-// ----------------------------------------------------
-//  Completely erase NVS
-// ----------------------------------------------------
-void AppConfig::clearNVS() {
-    Preferences p;
-    p.begin("config", false);
-    p.clear();
-    p.end();
-
-    p.begin("battery_pwr", false);
-    p.clear();
-    p.end();
-
-    p.begin("battery_bat", false);
-    p.clear();
-    p.end();
-
-    p.begin("battery_stat", false);
-    p.clear();
-    p.end();
-
-    Log(LOG_WARN, "NVS cleared");
 }
 
 // ----------------------------------------------------
@@ -262,11 +239,15 @@ void AppConfig::factoryDefaults() {
     mqtt.topicPwr   = "pwr";
     mqtt.topicBat   = "bat";
     mqtt.topicStat  = "stat";
-    mqtt.mode       = "active";
 
     // Hostname / AP
     hostname = generateHostname();
     apSSID   = hostname;
+    // The first setup happens over the AP, so the factory state is an open AP
+    apPassEnabled = false;
+    apPass        = "";
+
+    arduinoOtaEnabled = false;
 
     // WiFi radio enabled
     wifiEnabled = true;
@@ -312,12 +293,11 @@ void AppConfig::factoryDefaults() {
     battery.fieldsBat.clear();
     battery.fieldsStat.clear();
 
-    currentTime     = "";
     lastPwrUpdate   = "";
     detectedModules = 0;
     lastMqttContact = "";
 
-    configPassword = "12345";
+    configPassword = DEFAULT_CONFIG_PASSWORD;
 
     // Automatic scheduled reboot
     autoReboot      = false;
@@ -341,17 +321,17 @@ void AppConfig::resetRebootAnchor() {
 // ----------------------------------------------------
 //  Load ONLY system configuration
 // ----------------------------------------------------
-void AppConfig::loadSystemConfig() {
+bool AppConfig::loadSystemConfig() {
     Preferences p;
     p.begin("config", true);
 
-    deviceName = p.getString("devname", deviceName);
     hostname   = p.getString("hostname", hostname);
     wifiSSID   = p.getString("wifi_ssid", wifiSSID);
     wifiPass   = p.getString("wifi_pass", wifiPass);
     apSSID     = p.getString("ap_ssid", apSSID);
     apPass     = p.getString("ap_pass", apPass);
-    setupDone  = p.getBool("setup", setupDone);
+    apPassEnabled = p.getBool("ap_pass_en", apPassEnabled);
+    arduinoOtaEnabled = p.getBool("aota_en", arduinoOtaEnabled);
     wifiEnabled = p.getBool("wifi_en", wifiEnabled);
 
     language = p.getString("lang", language);
@@ -365,7 +345,6 @@ void AppConfig::loadSystemConfig() {
 
     ntpServer         = p.getString("ntp_srv", ntpServer);
     timezone          = p.getString("tz_name", timezone);
-    daylightSaving    = p.getBool("tz_dst", daylightSaving);
     ntpResyncInterval = p.getULong("ntp_resync", ntpResyncInterval);
     // Manual time mode
     manual_mode = p.getBool("manual_mode", false);
@@ -387,15 +366,13 @@ void AppConfig::loadSystemConfig() {
     mqtt.topicPwr   = p.getString("mqtt_t_pwr",   mqtt.topicPwr);
     mqtt.topicBat   = p.getString("mqtt_t_bat",   mqtt.topicBat);
     mqtt.topicStat  = p.getString("mqtt_t_stat",  mqtt.topicStat);
-    mqtt.mode       = p.getString("mqtt_mode",    mqtt.mode);
     mqtt.cellPrefix = p.getString("mqtt_cellprefix", mqtt.cellPrefix);
 
-    currentTime     = p.getString("cur_time", currentTime);
     lastPwrUpdate   = p.getString("pwr_last", lastPwrUpdate);
     detectedModules = p.getUShort("pwr_mods", detectedModules);
     lastMqttContact = p.getString("mqtt_last", lastMqttContact);
 
-    configPassword = p.getString("cfg_pass", "12345");
+    configPassword = p.getString("cfg_pass", DEFAULT_CONFIG_PASSWORD);
 
     autoReboot      = p.getBool("rbt_en", autoReboot);
     rebootHour      = p.getUChar("rbt_hour", rebootHour);
@@ -405,19 +382,23 @@ void AppConfig::loadSystemConfig() {
     logInfo  = p.getBool("log_info",  true);
     logWarn  = p.getBool("log_warn",  true);
     logError = p.getBool("log_error", true);
-    logDebug = p.getBool("log_debug", false);
+    // Not stored on purpose: debug logging uses memory the device is short of and
+    // can make it unstable, so every start switches it off.
+    logDebug = false;
 
     p.end();
 
-    // ----------------------------------------------------
-    // Defaults laden, wenn Config leer ist
-    // ----------------------------------------------------
+    // Nothing stored yet: factory defaults. load() stores them.
     if (hostname.length() == 0 || apSSID.length() == 0) {
         Log(LOG_WARN, "Config empty → applying factory defaults");
         factoryDefaults();
-        setupDone = true;
-        saveSystemConfig();
+        return true;
     }
+
+    // Replace a stored old name; it is written with the next change of settings
+    if (hostname == oldHostname()) hostname = generateHostname();
+    if (apSSID == oldHostname())   apSSID   = generateHostname();
+    return false;
 }
 
 
@@ -428,13 +409,13 @@ void AppConfig::saveSystemConfig() {
     Preferences p;
     p.begin("config", false);
 
-    p.putString("devname", deviceName);
     p.putString("hostname", hostname);
     p.putString("wifi_ssid", wifiSSID);
     p.putString("wifi_pass", wifiPass);
     p.putString("ap_ssid", apSSID);
     p.putString("ap_pass", apPass);
-    p.putBool("setup", setupDone);
+    p.putBool("ap_pass_en", apPassEnabled);
+    p.putBool("aota_en", arduinoOtaEnabled);
     p.putBool("wifi_en", wifiEnabled);
     p.putString("lang", language);
 
@@ -446,7 +427,6 @@ void AppConfig::saveSystemConfig() {
 
     p.putString("ntp_srv", ntpServer);
     p.putString("tz_name", timezone);
-    p.putBool("tz_dst", daylightSaving);
     p.putULong("ntp_resync", ntpResyncInterval);
     // Manual time mode
     p.putBool("manual_mode", manual_mode);
@@ -469,10 +449,8 @@ void AppConfig::saveSystemConfig() {
     p.putString("mqtt_t_pwr",   mqtt.topicPwr);
     p.putString("mqtt_t_bat",   mqtt.topicBat);
     p.putString("mqtt_t_stat",  mqtt.topicStat);
-    p.putString("mqtt_mode",    mqtt.mode);
     p.putString("mqtt_cellprefix", mqtt.cellPrefix);
 
-    p.putString("cur_time", currentTime);
     p.putString("pwr_last", lastPwrUpdate);
     p.putUShort("pwr_mods", detectedModules);
     p.putString("mqtt_last", lastMqttContact);
@@ -487,7 +465,6 @@ void AppConfig::saveSystemConfig() {
     p.putBool("log_info",  logInfo);
     p.putBool("log_warn",  logWarn);
     p.putBool("log_error", logError);
-    p.putBool("log_debug", logDebug);
 
     p.end();
 }
@@ -500,7 +477,9 @@ void AppConfig::loadPwrConfig() {
     p.begin("battery_pwr", true);
 
     battery.intervalPwr = p.getULong("interval", battery.intervalPwr);
+    if (battery.intervalPwr < MIN_INTERVAL_PWR_MS) battery.intervalPwr = MIN_INTERVAL_PWR_MS;
     battery.enableBat   = p.getBool("enabled", battery.enableBat);
+    battery.useFahrenheit = p.getBool("fahrenheit", battery.useFahrenheit);
 
     // NEW: Load thresholds
     battery.cellDiffWarn  = p.getFloat("cellDiffWarn",  battery.cellDiffWarn);
@@ -515,6 +494,7 @@ void AppConfig::savePwrConfig() {
 
     p.putULong("interval", battery.intervalPwr);
     p.putBool("enabled", battery.enableBat);
+    p.putBool("fahrenheit", battery.useFahrenheit);
 
     // NEW: Save thresholds
     p.putFloat("cellDiffWarn", battery.cellDiffWarn);
@@ -524,75 +504,111 @@ void AppConfig::savePwrConfig() {
 }
 
 // ----------------------------------------------------
-//  PWR FIELDS (JSON + chunks)
+//  FIELDS (PWR, BAT and STAT)
+//
+//  Each field is packed as "name|display|factor|unit|mqtt|send". PWR and BAT are
+//  stored as {"fields":[...]}, STAT as one field per line, built and parsed by
+//  hand on purpose: an ArduinoJson document for 51 fields needs several KB,
+//  which does not exist on the fragmented heap.
 // ----------------------------------------------------
-void AppConfig::savePwrFields() {
-    DynamicJsonDocument doc(3000);
-    JsonArray arr = doc.createNestedArray("fields");
-
-    for (auto &kv : battery.fieldsPwr) {
-        const String& name = kv.first;
-        const FieldConfig& fc = kv.second;
-
-        String packed;
-        packed.reserve(80);
-        packed += name; packed += "|";
-        packed += fc.display; packed += "|";
-        packed += fc.factor; packed += "|";
-        packed += fc.unit; packed += "|";
-        packed += (fc.mqtt ? "1" : "0"); packed += "|";
-        packed += (fc.send ? "1" : "0");
-
-        arr.add(packed);
-    }
-
-    String json;
-    json.reserve(3000);
-    serializeJson(doc, json);
-
-    saveJsonChunked("battery_pwr", "pwr", json);
+// The separators cannot be part of a value: the field would be read wrong.
+static void removeSeparators(String& s) {
+    s.replace("|", "");
+    s.replace("\n", "");
+    s.replace("\r", "");
 }
 
-void AppConfig::loadPwrFields() {
-    String json = loadJsonChunked("battery_pwr", "pwr");
-    if (json.length() == 0) return;
+static void appendPackedField(String& out, String name, const FieldConfig& fc) {
+    removeSeparators(name);
+    out += name;       out += "|";
+    out += fc.display; out += "|";
+    out += fc.factor;  out += "|";
+    out += fc.unit;    out += "|";
+    out += (fc.mqtt ? "1|" : "0|");
+    out += (fc.send ? "1" : "0");
+}
 
-    DynamicJsonDocument doc(3000);
-    if (deserializeJson(doc, json)) return;
+static void readPackedField(const String& packed, std::map<String, FieldConfig>& fields) {
+    int p[5];
+    int from = 0;
+    for (int i = 0; i < 5; i++) {
+        p[i] = packed.indexOf('|', from);
+        if (p[i] < 0) return;
+        from = p[i] + 1;
+    }
 
-    JsonArray arr = doc["fields"];
-    if (arr.isNull()) return;
+    String name = packed.substring(0, p[0]);
+    if (name.length() == 0) return;
 
-    battery.fieldsPwr.clear();
+    FieldConfig fc;
+    fc.display = packed.substring(p[0] + 1, p[1]);
+    fc.label   = fc.display;
+    fc.factor  = packed.substring(p[1] + 1, p[2]);
+    fc.unit    = packed.substring(p[2] + 1, p[3]);
+    fc.mqtt    = (packed[p[3] + 1] == '1');
+    fc.send    = (packed[p[4] + 1] == '1');
+    fields[name] = fc;
+}
 
-    for (JsonVariant v : arr) {
-        const char* packed = v.as<const char*>();
-        if (!packed) continue;
+void AppConfig::saveFields(const char* ns, const char* prefix,
+                           std::map<String, FieldConfig>& fields, bool asJson) {
+    // Cleaned in memory too, so that the values in use are the stored ones
+    for (auto &kv : fields) {
+        removeSeparators(kv.second.display);
+        removeSeparators(kv.second.factor);
+        removeSeparators(kv.second.unit);
+    }
 
-        const char* p = packed;
+    String text;
+    if (asJson) {
+        JsonDocument doc;
+        JsonArray arr = doc["fields"].to<JsonArray>();
+        for (auto &kv : fields) {
+            String packed;
+            packed.reserve(80);
+            appendPackedField(packed, kv.first, kv.second);
+            arr.add(packed);
+        }
+        text.reserve(measureJson(doc) + 1);
+        serializeJson(doc, text);
+    } else {
+        text.reserve(fields.size() * 48 + 8);
+        for (auto &kv : fields) {
+            appendPackedField(text, kv.first, kv.second);
+            text += "\n";
+        }
+    }
+    saveJsonChunked(ns, prefix, text);
+}
 
-        int p1 = strchr(p, '|') - p;
-        int p2 = strchr(p + p1 + 1, '|') - p;
-        int p3 = strchr(p + p2 + 1, '|') - p;
-        int p4 = strchr(p + p3 + 1, '|') - p;
-        int p5 = strchr(p + p4 + 1, '|') - p;
+// Accepts both forms: earlier versions stored STAT as JSON as well.
+void AppConfig::loadFields(const char* ns, const char* prefix,
+                           std::map<String, FieldConfig>& fields) {
+    String data = loadJsonChunked(ns, prefix);
+    if (data.length() == 0) return;
 
-        String name(p, p1);
-        String display(p + p1 + 1, p2 - p1 - 1);
-        String factor(p + p2 + 1, p3 - p2 - 1);
-        String unit(p + p3 + 1, p4 - p3 - 1);
-        bool mqtt = (*(p + p4 + 1) == '1');
-        bool send = (*(p + p5 + 1) == '1');
+    if (data[0] == '{') {
+        JsonDocument doc;
+        if (deserializeJson(doc, data)) return;
+        JsonArray arr = doc["fields"];
+        if (arr.isNull()) return;
+        fields.clear();
+        for (JsonVariant v : arr) {
+            const char* packed = v.as<const char*>();
+            if (packed) readPackedField(packed, fields);
+        }
+        return;
+    }
 
-        FieldConfig fc;
-        fc.label = display;
-        fc.display = display;
-        fc.factor = factor;
-        fc.unit = unit;
-        fc.mqtt = mqtt;
-        fc.send = send;
-
-        battery.fieldsPwr[name] = fc;
+    fields.clear();
+    const int len = data.length();
+    int pos = 0;
+    while (pos < len) {
+        int nl = data.indexOf('\n', pos);
+        String line = (nl < 0) ? data.substring(pos) : data.substring(pos, nl);
+        pos = (nl < 0) ? len : nl + 1;
+        line.trim();
+        if (line.length() > 0) readPackedField(line, fields);
     }
 }
 
@@ -604,36 +620,6 @@ void AppConfig::saveBatConfig() {
     p.putBool("enabled", battery.enableBat);
 
     p.end();
-}
-
-// ----------------------------------------------------
-//  BAT FIELDS (JSON + chunks)
-// ----------------------------------------------------
-void AppConfig::saveBatFields() {
-    DynamicJsonDocument doc(3000);
-    JsonArray arr = doc.createNestedArray("fields");
-
-    for (auto &kv : battery.fieldsBat) {
-        const String& name = kv.first;
-        const FieldConfig& fc = kv.second;
-
-        String packed;
-        packed.reserve(80);
-        packed += name; packed += "|";
-        packed += fc.display; packed += "|";
-        packed += fc.factor; packed += "|";
-        packed += fc.unit; packed += "|";
-        packed += (fc.mqtt ? "1" : "0"); packed += "|";
-        packed += (fc.send ? "1" : "0");
-
-        arr.add(packed);
-    }
-
-    String json;
-    json.reserve(3000);
-    serializeJson(doc, json);
-
-    saveJsonChunked("battery_bat", "bat", json);
 }
 
 // ----------------------------------------------------
@@ -652,49 +638,6 @@ void AppConfig::loadBatConfig() {
     p.end();
 }
 
-void AppConfig::loadBatFields() {
-    String json = loadJsonChunked("battery_bat", "bat");
-    if (json.length() == 0) return;
-
-    DynamicJsonDocument doc(3000);
-    if (deserializeJson(doc, json)) return;
-
-    JsonArray arr = doc["fields"];
-    if (arr.isNull()) return;
-
-    battery.fieldsBat.clear();
-
-    for (JsonVariant v : arr) {
-        const char* packed = v.as<const char*>();
-        if (!packed) continue;
-
-        const char* p = packed;
-
-        int p1 = strchr(p, '|') - p;
-        int p2 = strchr(p + p1 + 1, '|') - p;
-        int p3 = strchr(p + p2 + 1, '|') - p;
-        int p4 = strchr(p + p3 + 1, '|') - p;
-        int p5 = strchr(p + p4 + 1, '|') - p;
-
-        String name(p, p1);
-        String display(p + p1 + 1, p2 - p1 - 1);
-        String factor(p + p2 + 1, p3 - p2 - 1);
-        String unit(p + p3 + 1, p4 - p3 - 1);
-        bool mqtt = (*(p + p4 + 1) == '1');
-        bool send = (*(p + p5 + 1) == '1');
-
-        FieldConfig fc;
-        fc.label = display;
-        fc.display = display;
-        fc.factor = factor;
-        fc.unit = unit;
-        fc.mqtt = mqtt;
-        fc.send = send;
-
-        battery.fieldsBat[name] = fc;
-    }
-}
-
 // ----------------------------------------------------
 //  STAT CONFIG
 // ----------------------------------------------------
@@ -703,6 +646,7 @@ void AppConfig::loadStatConfig() {
     p.begin("battery_stat", true);
 
     battery.intervalStat = p.getULong("interval", battery.intervalStat);
+    if (battery.intervalStat < MIN_INTERVAL_STAT_MS) battery.intervalStat = MIN_INTERVAL_STAT_MS;
     battery.enableStat   = p.getBool("enabled", battery.enableStat);
 
     p.end();
@@ -716,85 +660,6 @@ void AppConfig::saveStatConfig() {
     p.putBool("enabled", battery.enableStat);
 
     p.end();
-}
-
-// ----------------------------------------------------
-//  STAT FIELDS (packed newline-delimited text + chunks)
-//
-//  Stored format: one field per line, "name|display|factor|unit|mqtt|send".
-//  Built and parsed by hand on purpose: an ArduinoJson document for 51 fields
-//  needs several KB, which does not exist on the fragmented heap.
-// ----------------------------------------------------
-void AppConfig::saveStatFields() {
-    String packed;
-    packed.reserve(battery.fieldsStat.size() * 48 + 8);
-
-    for (auto &kv : battery.fieldsStat) {
-        const String& name = kv.first;
-        const FieldConfig& fc = kv.second;
-
-        packed += name;       packed += "|";
-        packed += fc.display; packed += "|";
-        packed += fc.factor;  packed += "|";
-        packed += fc.unit;    packed += "|";
-        packed += (fc.mqtt ? "1" : "0"); packed += "|";
-        packed += (fc.send ? "1" : "0"); packed += "\n";
-    }
-
-    saveJsonChunked("battery_stat", "stat", packed);
-}
-
-void AppConfig::loadStatFields() {
-    String data = loadJsonChunked("battery_stat", "stat");
-    if (data.length() == 0) return;
-
-    auto applyLine = [&](const String& line) {
-        int p1 = line.indexOf('|');
-        int p2 = (p1 < 0) ? -1 : line.indexOf('|', p1 + 1);
-        int p3 = (p2 < 0) ? -1 : line.indexOf('|', p2 + 1);
-        int p4 = (p3 < 0) ? -1 : line.indexOf('|', p3 + 1);
-        int p5 = (p4 < 0) ? -1 : line.indexOf('|', p4 + 1);
-        if (p1 < 0 || p2 < 0 || p3 < 0 || p4 < 0 || p5 < 0) return;
-
-        String name = line.substring(0, p1);
-        if (name.length() == 0) return;
-
-        FieldConfig fc;
-        fc.display = line.substring(p1 + 1, p2);
-        fc.label   = fc.display;
-        fc.factor  = line.substring(p2 + 1, p3);
-        fc.unit    = line.substring(p3 + 1, p4);
-        fc.mqtt    = (line[p4 + 1] == '1');
-        fc.send    = (line[p5 + 1] == '1');
-
-        battery.fieldsStat[name] = fc;
-    };
-
-    // Legacy format was a JSON object {"fields":["name|display|factor|unit|mqtt|send",...]}.
-    // Migrate it best-effort; the new format is plain packed lines.
-    if (data[0] == '{') {
-        DynamicJsonDocument doc(4096);
-        if (deserializeJson(doc, data)) return;
-        JsonArray arr = doc["fields"];
-        if (arr.isNull()) return;
-        battery.fieldsStat.clear();
-        for (JsonVariant v : arr) {
-            const char* packed = v.as<const char*>();
-            if (packed) applyLine(String(packed));
-        }
-        return;
-    }
-
-    battery.fieldsStat.clear();
-    const int len = data.length();
-    int pos = 0;
-    while (pos < len) {
-        int nl = data.indexOf('\n', pos);
-        String line = (nl < 0) ? data.substring(pos) : data.substring(pos, nl);
-        pos = (nl < 0) ? len : nl + 1;
-        line.trim();
-        if (line.length() > 0) applyLine(line);
-    }
 }
 
 // ----------------------------------------------------
@@ -914,13 +779,18 @@ void AppConfig::saveRemoteConfig() {
 //  (modAlarmState/modThreshState) is RAM-only.
 // ----------------------------------------------------
 void AppConfig::saveHealthHistory() {
-    DynamicJsonDocument doc(8192);
-    JsonArray ev = doc.createNestedArray("events");
-    for (auto &e : health.events) {
-        JsonObject o = ev.createNestedObject();
-        o["t"] = e.time;
-        o["m"] = e.module;
-        o["x"] = e.text;
+    std::lock_guard<std::mutex> store(healthStoreMutex);
+
+    JsonDocument doc;
+    JsonArray ev = doc["events"].to<JsonArray>();
+    {
+        HealthLock lock(healthMutex);
+        for (auto &e : health.events) {
+            JsonObject o = ev.add<JsonObject>();
+            o["t"] = e.time;
+            o["m"] = e.module;
+            o["x"] = e.text;
+        }
     }
     String json;
     serializeJson(doc, json);
@@ -930,13 +800,15 @@ void AppConfig::saveHealthHistory() {
 void AppConfig::loadHealthHistory() {
     String json = loadJsonChunked("config", "hev");
     if (json.length() == 0) {
+        HealthLock lock(healthMutex);
         health.events.clear();
         return;
     }
 
-    DynamicJsonDocument doc(8192);
+    JsonDocument doc;
     if (deserializeJson(doc, json)) return;
 
+    HealthLock lock(healthMutex);
     health.events.clear();
     JsonArray ev = doc["events"];
     for (JsonObject o : ev) {
@@ -949,13 +821,16 @@ void AppConfig::loadHealthHistory() {
 }
 
 void AppConfig::wipeHealthHistory() {
+    std::lock_guard<std::mutex> store(healthStoreMutex);
+
     Preferences p;
     p.begin("config", false);
-    for (int i = 0; i < 50; i++) {
-        String key = "hev_" + String(i);
-        if (p.isKey(key.c_str())) p.remove(key.c_str());
-    }
+    if (p.isKey("hev_new")) p.remove("hev_new");
+    removeChunks(p, "hev", false);
+    removeChunks(p, "hev", true);
     p.end();
+
+    HealthLock lock(healthMutex);
     health.events.clear();
 }
 
@@ -963,22 +838,26 @@ void AppConfig::wipeHealthHistory() {
 //  Main load() and save()
 // ----------------------------------------------------
 void AppConfig::load() {
-    loadSystemConfig();
+    const bool factory = loadSystemConfig();
 
     loadPwrConfig();
-    loadPwrFields();
+    loadFields("battery_pwr", "pwr", battery.fieldsPwr);
 
     loadBatConfig();
-    loadBatFields();
+    loadFields("battery_bat", "bat", battery.fieldsBat);
 
     loadStatConfig();
-    loadStatFields();
+    loadFields("battery_stat", "stat", battery.fieldsStat);
 
     loadScreenConfig();
 
     loadRemoteConfig();
 
     loadSdCardConfig();
+
+    // First start: store every section now. The next start only sets the
+    // factory defaults again if the system section is missing.
+    if (factory) save();
 
     // Persistent Health History (survives reboots; only Reset clears it)
     loadHealthHistory();
@@ -1011,33 +890,19 @@ void AppConfig::load() {
         }
         m.end();
     }
-
-    // One-time: a previous diagnostic session left debug logging persisted on.
-    // At ~8 KB free 8-bit DRAM it destabilizes the device (Task 2 has no
-    // exception boundary), so clear it once. The web UI stays authoritative.
-    {
-        Preferences m;
-        m.begin("config", false);
-        if (!m.getBool("mig_logdebug_off", false)) {
-            m.putBool("mig_logdebug_off", true);
-            logDebug = false;
-            m.putBool("log_debug", false);
-        }
-        m.end();
-    }
 }
 
 void AppConfig::save() {
     saveSystemConfig();
 
     savePwrConfig();
-    savePwrFields();
+    saveFields("battery_pwr", "pwr", battery.fieldsPwr, true);
 
     saveBatConfig();
-    saveBatFields();
+    saveFields("battery_bat", "bat", battery.fieldsBat, true);
 
     saveStatConfig();
-    saveStatFields();
+    saveFields("battery_stat", "stat", battery.fieldsStat, false);
 
     saveScreenConfig();
 
@@ -1047,35 +912,32 @@ void AppConfig::save() {
 }
 
 
-String findPosixForTimezone(const String& tzName) {
+bool findPosixForTimezone(const String& tzName, String& posix) {
 
     File f = SPIFFS.open("/timezone.json", "r");
-    if (!f) {
-        Serial.println("ERROR: timezone.json not found");
-        return "UTC0";
-    }
+    if (!f) return false;
 
-    DynamicJsonDocument doc(20000);
-    DeserializationError err = deserializeJson(doc, f);
-    f.close();
+    // The default waits 1 s for more data at the end of the file
+    f.setTimeout(0);
 
-    if (err) {
-        Serial.println("ERROR: timezone.json parse failed");
-        return "UTC0";
-    }
+    // One zone at a time: the whole document needs more than 10 KB.
+    // { "Region": [ {"city": "", "tz": "", "posix": ""}, ... ], ... }
+    JsonDocument entry;
+    bool any = false;
+    posix = "UTC0";
 
-    // Durch alle Regionen iterieren
-    for (JsonPair region : doc.as<JsonObject>()) {
-        JsonArray arr = region.value().as<JsonArray>();
-
-        for (JsonObject entry : arr) {
-            if (entry["tz"].as<String>() == tzName) {
-                return entry["posix"].as<String>();
+    while (f.find("[")) {
+        do {
+            if (deserializeJson(entry, f)) return false;
+            any = true;
+            if (entry["tz"] == tzName.c_str()) {
+                posix = entry["posix"].as<String>();
+                return true;
             }
-        }
+        } while (f.findUntil(",", "]"));
     }
 
-    return "UTC0"; // fallback
+    return any;
 }
 
 // ----------------------------------------------------

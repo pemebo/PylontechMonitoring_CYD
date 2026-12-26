@@ -1,6 +1,6 @@
 # HTTP API Reference / Referencia de la API HTTP
 
-Firmware **Pylontech Monitoring (CYD / ESP32)** — version 0.97.
+Firmware **Pylontech Monitoring (CYD / ESP32)** — version 0.98.
 
 This document specifies the HTTP APIs the firmware exposes: every endpoint, its input
 parameters and the values returned in the JSON (or text) response. It is written in
@@ -23,10 +23,15 @@ The API surface has two access levels:
 | **Public** | No authentication. Callable by any client on the network (used by the remote-monitoring clients and the pre-login SPA). |
 | **Basic Auth** | HTTP Basic authentication required. User `admin`, password = the configured password (default `12345`), realm `Pylontech`. A missing/invalid credential returns `401`. |
 
+Requests that are not `GET` and carry an `Origin` header of another site are rejected with
+`403`, even with a valid password, so that another web page cannot use the credentials stored
+in the browser. Clients that send no `Origin`, such as `curl`, are not affected. A reverse
+proxy must pass the original `Host` header.
+
 > **Security note.** Several data endpoints are **public by design** (`/api/remote/data`,
 > `/api/dashboard`, `/api/modules`, `/api/health`, `/api/statistics`, `/api/cells`,
-> `/api/log`, `GET /api/language`) so remote clients and the SPA can read them without
-> logging in. They expose battery data, WiFi/MQTT status and the device log. Keep the
+> `GET /api/language`) so remote clients and the SPA can read them without
+> logging in. They expose battery data and WiFi/MQTT status. Keep the
 > device on a trusted network, or change the default password and restrict port 80, if
 > this is not acceptable.
 
@@ -59,17 +64,17 @@ instead of doing work: MQTT, `/api/pwr/*`, `/api/bat/*`, `/api/stat/*`, `/api/mo
 | --- | --- | --- | --- |
 | GET | `/api/remote/data` | P | Public battery snapshot for remote-monitoring clients |
 | GET | `/api/dashboard` | P | Combined dashboard (WiFi, MQTT, battery, health, SD, system) |
-| GET | `/api/log` | P | Device log buffer (text) |
-| GET | `/api/log/level` | P | Log level flags |
+| GET | `/api/log` | A | Device log buffer (text) |
+| GET | `/api/log/level` | A | Log level flags |
 | POST | `/api/log/level` | A | Set log level flags |
 | GET | `/api/language` | P | UI language (`en`/`es`) |
 | POST | `/api/language` | A | Set UI language |
 | GET | `/api/modules` | P | Per-module PWR snapshot + cell delta |
 | GET | `/api/health` | P | Module health, today's cell extremes, events, thresholds |
 | POST | `/api/health` | A | Update cell-diff warn/error thresholds |
-| GET | `/api/health/reset` | A | Clear health history |
+| POST | `/api/health/reset` | A | Clear health history |
 | GET | `/api/statistics` | P | Per-module STAT snapshot (SOH, cycles, alarms) |
-| POST | `/api/statistics/load` | P | Queue `stat N` for every present module |
+| POST | `/api/statistics/load` | A | Queue `stat N` for every present module |
 | GET | `/api/cells` | P | Per-module cell voltages + SOCs |
 | POST | `/api/cells/load` | P | Queue `bat N` for every present module |
 | GET | `/api/screen` | A | Screen config + runtime state + rendered view |
@@ -84,6 +89,8 @@ instead of doing work: MQTT, `/api/pwr/*`, `/api/bat/*`, `/api/stat/*`, `/api/mo
 | POST | `/api/wifi` | A | Connect to a WiFi network |
 | POST | `/api/wifi/enabled` | A | Enable/disable the WiFi radio |
 | GET | `/api/wifi/scan` | A | Scan nearby networks |
+| GET | `/api/ap` | A | Access point password settings |
+| POST | `/api/ap` | A | Save access point password settings |
 | GET | `/api/network` | A | Static IP / DHCP settings |
 | POST | `/api/network` | A | Save network settings |
 | GET | `/api/time` | A | Time/NTP/timezone settings |
@@ -94,6 +101,7 @@ instead of doing work: MQTT, `/api/pwr/*`, `/api/bat/*`, `/api/stat/*`, `/api/mo
 | POST | `/api/remote` | A | Save remote-monitoring config |
 | GET | `/api/autoreboot` | A | Scheduled-reboot settings |
 | POST | `/api/autoreboot` | A | Save scheduled-reboot settings |
+| GET | `/api/password` | A | Whether the factory password is in use |
 | POST | `/api/password` | A | Change the config password |
 | GET | `/api/version` | A | Firmware version (text) |
 | GET | `/api/storageinfo` | A | SPIFFS + NVS usage |
@@ -101,10 +109,12 @@ instead of doing work: MQTT, `/api/pwr/*`, `/api/bat/*`, `/api/stat/*`, `/api/mo
 | POST | `/api/factoryreset` | A | Factory reset (wipe NVS + reboot) |
 | POST | `/api/wifireset` | A | Reset WiFi credentials (drop to AP) |
 | POST | `/api/ota` | A | Upload firmware over HTTP (multipart) |
+| GET | `/api/arduinoota` | A | Whether ArduinoOTA is enabled |
+| POST | `/api/arduinoota` | A | Enable or disable ArduinoOTA |
 | GET | `/fm/list` | A | List a SPIFFS or SD directory |
 | GET | `/fm/download` | A | Download a file |
-| GET | `/fm/delete` | A | Delete a file |
-| GET | `/fm/deleteall` | A | Delete all files in a directory |
+| POST | `/fm/delete` | A | Delete a file |
+| POST | `/fm/deleteall` | A | Delete all files in a directory |
 | POST | `/fm/upload` | A | Upload a file (multipart) |
 | GET | `/api/sdcard/config` | A | SD logging/export config |
 | POST | `/api/sdcard/config` | A | Save SD logging/export config |
@@ -112,7 +122,7 @@ instead of doing work: MQTT, `/api/pwr/*`, `/api/bat/*`, `/api/stat/*`, `/api/mo
 | POST | `/api/sdcard/export/history` | A | Start a BMS history export |
 | POST | `/api/sdcard/export/stop` | A | Stop the running export |
 | GET | `/api/sdcard/export/status` | A | Export progress/status |
-| GET | `/req` | A | Send a raw battery console command |
+| POST | `/req` | A | Send a raw battery console command |
 | GET | `/api/lastframe` | A | Last UART frame (text) |
 | GET | `/api/framedump` | A | Last raw frame dump (text) |
 
@@ -258,8 +268,8 @@ health summary, SD card and system info. Sent as chunked JSON.
   "system": {
     "time": "2026-12-19 10:15:45",
     "uptime": "2h 13m 5s",
-    "version": "0.97",
-    "cpu": { "load0": "n/a", "load1": "n/a", "tasks": [] },
+    "version": "0.98",
+    "cpu": { "load0": 35, "load1": 4, "tasks": [] },
     "mem": {
       "heap_total": 293228,
       "heap_free": 141376,
@@ -298,8 +308,8 @@ health summary, SD card and system info. Sent as chunked JSON.
 | `system.time` | string | Local time `YYYY-MM-DD HH:MM:SS` |
 | `system.uptime` | string | Uptime string |
 | `system.version` | string | Firmware version |
-| `system.cpu.load0` / `load1` | int \| string | Per-core load %; `"n/a"` when the core lacks runtime-stats support (official ESP32 cores) |
-| `system.cpu.tasks[]` | array | Per-task `{name, runtime, percent}`; empty on official cores |
+| `system.cpu.load0` / `load1` | int \| string | Per-core load %, averaged over the last 5 s; `"n/a"` during the first seconds after a start |
+| `system.cpu.tasks[]` | array | Always empty; kept for existing clients |
 | `system.mem.heap_*` | int | 8-bit-capable heap totals (bytes); `heap_used` = total−free |
 | `system.mem.psram_*` | int | Present only when PSRAM exists (not on the CYD) |
 
@@ -365,7 +375,7 @@ Update the cell-diff thresholds. Body: `{ "cellDiffWarn": <int mV>, "cellDiffErr
 (omitted keys keep their current value). Response `200 text/plain`: `Health config saved`.
 Errors: `400` missing/invalid body, `409` client mode.
 
-### GET `/api/health/reset` — Auth
+### POST `/api/health/reset` — Auth
 
 Clears the health history and re-derives state from the current snapshot.
 Response `200 text/plain`: `OK`. Error: `409` client mode.
@@ -413,7 +423,7 @@ Per-module STAT snapshot.
 `ov`/`hv`/`lv`/`uv` = over-voltage / high-voltage / low-voltage / under-voltage alarm
 counters; `lifeWarn`/`lifeAlarm` = end-of-life warning/alarm. Error: `409` client mode.
 
-### POST `/api/statistics/load` — Public
+### POST `/api/statistics/load` — Auth
 
 Queues `stat N` for every present module to refresh the snapshot immediately.
 Response `200 text/plain`: `OK`. Errors: `400` no modules, `409` client mode.
@@ -495,18 +505,19 @@ and `autoOff` are mutually exclusive (Schedule wins — `autoOff` is forced fals
 screen is only force-switched when `enabled` actually changed. Response `200 text/plain`:
 `Screen config saved`. Errors: `400` missing body / no WiFi, `409` invalid JSON.
 
-### GET `/api/log` — Public
+### GET `/api/log` — Auth
 
 Returns the device log buffer as `text/plain` (snapshot).
 
-### GET `/api/log/level` — Public
+### GET `/api/log/level` — Auth
 
 **Response — `200 application/json`**: `{ "info": true, "warn": true, "error": true, "debug": false }`
 
 ### POST `/api/log/level` — Auth
 
 Body `{ "info": bool, "warn": bool, "error": bool, "debug": bool }` (omitted keys keep
-their value; `debug` defaults to false). Response `200 text/plain`: `Log level updated`.
+their value; `debug` defaults to false). `debug` is not stored: every start switches it off.
+Response `200 text/plain`: `Log level updated`.
 Errors: `400` missing/invalid body.
 
 ## Battery data configuration
@@ -524,6 +535,8 @@ share the same response shape: a `config` block, an `mqtt` block, parallel `head
 | `sendMQTT` | bool | Publish this field over MQTT |
 | `sendPayload` | bool | Include this field in the payload |
 | `raw` / `value` | string | Current raw value from the last frame |
+
+The characters `|`, CR and LF are removed from `display`, `factor` and `unit` when they are saved.
 
 Only fields stored in NVS are returned in `fields`. The matching `POST .../set` endpoints
 accept the same `fields` array (plus `config`/`mqtt`) and persist it.
@@ -545,8 +558,8 @@ accept the same `fields` array (plus `config`/`mqtt`) and persist it.
 }
 ```
 
-`config.intervalPwr` in ms (default 60000); `config.useFahrenheit` toggles the temperature
-unit. Error: `409` client mode.
+`config.intervalPwr` in ms (default 60000, minimum 10000: a lower one gets `400`); `config.useFahrenheit` sends every
+temperature over MQTT in °F, also the stack maximum. Error: `409` client mode.
 
 ### POST `/api/pwr/set` — Auth
 
@@ -599,7 +612,7 @@ Errors: `400`, `409`.
 }
 ```
 
-`config.intervalStat` in ms (default 1800000); `config.enableStat` master switch.
+`config.intervalStat` in ms (default 1800000, minimum 60000: a lower one gets `400`); `config.enableStat` master switch.
 Error: `409` client mode.
 
 ### POST `/api/stat/set` — Auth (packed wire format)
@@ -636,22 +649,38 @@ value. All answer `text/plain` with a confirmation unless noted.
 - **GET `/api/wifi/scan`** — Auth. Response `200 application/json`:
   `{ "nets": [ { "ssid": string, "rssi": int, "enc": int } ] }` (`enc` = WiFi encryption type code).
 
+### Access point
+
+- **GET `/api/ap`** — Auth. Response `200 application/json`:
+  `{ "ssid": string, "passwordEnabled": bool, "hasPassword": bool }`. The stored password is
+  never returned.
+- **POST `/api/ap`** — Auth. Body `{ "passwordEnabled": bool, "password": string }`. The
+  password must have 8–63 printable ASCII characters; an empty value keeps the stored one.
+  If the AP is active and its security changes, it restarts and drops its clients. Response
+  `200 text/plain`: `Access point saved`. Error `400` (invalid password, a
+  field of the wrong type, or protection enabled with no password). Factory default: open AP.
+
 ### Network (static IP / DHCP)
 
 - **GET `/api/network`** — Auth. Response `200 application/json`:
   `{ "dhcp": bool, "ip": string, "mask": string, "gw": string, "dns": string }`
   (`dhcp` = true when no static IP is configured).
 - **POST `/api/network`** — Auth. Body `{ "dhcp": bool, "ip": string, "mask": string,
-  "gw": string, "dns": string }` → `200 text/plain`: `Network saved`. Error `400`.
+  "gw": string, "dns": string }` → `200 text/plain`: `Network saved`. With `dhcp` false the
+  addresses are checked: mask from /8 to /30, gateway in the same network, and `dns` may be
+  empty (the gateway is used). It applies on the next start or WiFi connection. Error `400`.
 
 ### Time / NTP / timezone
 
 - **GET `/api/time`** — Auth. Response `200 application/json`:
   `{ "manual_mode": bool, "manual_date": string, "manual_time": string,
-     "use_gateway_ntp": bool, "manual_ntp": bool, "server": string, "timezone": string }`
-- **POST `/api/time`** — Auth. Body with the same keys (`manual_date` = `YYYY-MM-DD`,
-  `manual_time` = `HH:MM`, `server` default `pool.ntp.org`, `timezone` e.g.
-  `Africa/Casablanca`). Applies the manual clock immediately when `manual_mode` is set
+     "use_gateway_ntp": bool, "manual_ntp": bool, "server": string, "server_in_use": string,
+     "timezone": string }`. `server` is the saved manual server; `server_in_use` is the one
+  asked now, empty before the first sync and in manual time mode.
+- **POST `/api/time`** — Auth. Body with the same keys except `server_in_use` (`manual_date` = `YYYY-MM-DD`,
+  `manual_time` = `HH:MM`, `server` keeps the saved one when missing and is `pool.ntp.org` when
+  empty, `timezone` e.g. `Africa/Casablanca`). Applies the timezone and the NTP server at
+  once, and the manual clock immediately when `manual_mode` is set
   with a complete date+time. Response `200 text/plain`: `Time saved`. Error `400`.
 
 ### MQTT
@@ -690,8 +719,11 @@ value. All answer `text/plain` with a confirmation unless noted.
 
 ### Password
 
+- **GET `/api/password`** — Auth. Response `200 application/json`: `{ "isDefault": bool }`
+  (`true` while the factory password is in use). The password itself is never returned.
 - **POST `/api/password`** — Auth. Body `{ "password": string }`. Must be alphanumeric
-  (A–Z a–z 0–9), max 20 characters (`400` otherwise); an empty value leaves it unchanged.
+  (A–Z a–z 0–9), 8 to 20 characters (`400` otherwise); an empty value leaves it unchanged.
+  A shorter password stored by an earlier version keeps working.
   Response `200 text/plain`: `Password saved` (or `Password unchanged` when empty).
 
 ## File manager (`/fm/*`)
@@ -714,12 +746,12 @@ Query parameters `file` (required) and optional `path` (containing directory). S
 file as an attachment (`Content-Disposition: attachment`), content type inferred from the
 extension, in 512-byte chunks. Errors: `400` missing/invalid path, `404` not found.
 
-### GET `/fm/delete`
+### POST `/fm/delete`
 
 Query parameters `file` (required) and optional `path`. Deletes one file. Response `200
 text/plain`: `OK`. Errors: `400`, `404`.
 
-### GET `/fm/deleteall`
+### POST `/fm/deleteall`
 
 Query parameter `path` (directory, default `/`). Deletes the files **directly inside** that
 directory (non-recursive; sub-directories are skipped). Response `200 application/json`:
@@ -815,18 +847,20 @@ Stops the running export. Response `200 text/plain`: `Export stopped`.
 
 ## Console & diagnostics
 
-- **GET `/req`** — Auth. Query parameter `code` = a raw battery console command (e.g.
+- **POST `/req`** — Auth. Query parameter `code` = a raw battery console command (e.g.
   `pwr`, `bat 1`, `stat 2`). Enqueues it on the scheduler. Response `200 text/plain`:
   `OK`. Errors: `400` empty command, `409` client mode (no local battery).
-- **GET `/api/lastframe`** — Auth. Returns the last decoded UART frame as `text/plain`,
-  waiting up to 2 s for one (answers `TIMEOUT` if none arrives). Error `409` client mode.
+- **GET `/api/lastframe`** — Auth. Never waits. Without parameters, the last battery
+  response as `text/plain`, whatever command it belongs to. With `cmd` = the command given to
+  `POST /req`: `200` and its response once, or `204` while it has not arrived. Only the newest
+  request is kept. Error `409` client mode.
 - **GET `/api/framedump`** — Auth. Returns the last raw frame dump as `text/plain`.
   Error `409` client mode.
 
 ## Service & control
 
 - **GET `/api/version`** — Auth. Response `200 text/plain`: the firmware version (e.g.
-  `0.97`).
+  `0.98`).
 - **GET `/api/storageinfo`** — Auth. Response `200 application/json`:
   `{ "spiffs_total": int, "spiffs_used": int, "spiffs_free": int,
      "nvs_total": int, "nvs_used": int, "nvs_free": int }` (bytes / NVS entries).
@@ -837,9 +871,15 @@ Stops the running export. Response `200 text/plain`: `Export stopped`.
 - **POST `/api/wifireset`** — Auth. Clears WiFi credentials and drops to AP-only mode.
   Response `200 text/plain`: `WiFi reset`.
 - **POST `/api/ota`** — Auth. Firmware upload (multipart, field `file`). The filename must
-  end in `.bin` **and** contain `Pylontech`; the image must be 100 KB–2 MB. Flashes the
-  inactive OTA slot and reboots on success. Response `200 text/plain`: `OK` (or `500`
-  `OTA error`). Errors: `400` bad name/size, `401` unauthorized, `500` flash error.
+  end in `.bin` **and** contain `Pylontech`; the image must be at least 100 KB and fit the
+  app partition (1,769,472 bytes). Flashes the inactive OTA slot and reboots only on
+  success. Response `200 text/plain`: `OK` (or `500`
+  `OTA error`). Errors: `400` bad name/size or missing file, `401` unauthorized, `500` flash
+  error; the device keeps running the current firmware.
+- **GET `/api/arduinoota`** — Auth. Response `200 application/json`: `{ "enabled": bool }`.
+- **POST `/api/arduinoota`** — Auth. Body `{ "enabled": bool }` (`400` otherwise). Turns the
+  ArduinoOTA listener (Arduino IDE network port, `3232`) on or off without a restart. Off by
+  default; it asks for the config password. Response: same as `GET`.
 
 > **OTA safety:** only flash an image produced by a fresh build of this firmware. Flashing
 > a stale or foreign `.bin` can brick the device or downgrade it.
@@ -862,11 +902,16 @@ La API tiene dos niveles de acceso:
 | **Pública** | Sin autenticación. Invocable por cualquier cliente de la red (la usan los clientes de monitorización remota y la SPA previo login). |
 | **Basic Auth** | Requiere autenticación HTTP Basic. Usuario `admin`, contraseña = la configurada (por defecto `12345`), realm `Pylontech`. Una credencial ausente/inválida devuelve `401`. |
 
+Las peticiones que no son `GET` y llevan una cabecera `Origin` de otro sitio se rechazan con
+`403`, aunque la contraseña sea válida, para que otra página web no pueda usar las
+credenciales guardadas en el navegador. No afecta a los clientes que no envían `Origin`, como
+`curl`. Un proxy inverso debe conservar la cabecera `Host` original.
+
 > **Nota de seguridad.** Varios endpoints de datos son **públicos por diseño**
 > (`/api/remote/data`, `/api/dashboard`, `/api/modules`, `/api/health`, `/api/statistics`,
-> `/api/cells`, `/api/log`, `GET /api/language`) para que los clientes remotos y la SPA
-> puedan leerlos sin iniciar sesión. Exponen datos de la batería, el estado WiFi/MQTT y el
-> log del dispositivo. Mantén el dispositivo en una red fiable, o cambia la contraseña por
+> `/api/cells`, `GET /api/language`) para que los clientes remotos y la SPA
+> puedan leerlos sin iniciar sesión. Exponen datos de la batería y el estado WiFi/MQTT.
+> Mantén el dispositivo en una red fiable, o cambia la contraseña por
 > defecto y restringe el puerto 80, si esto no es aceptable.
 
 ### Restricciones por modo cliente
@@ -901,17 +946,17 @@ de la batería responde **`409 Conflict`** en lugar de trabajar: MQTT, `/api/pwr
 | --- | --- | --- | --- |
 | GET | `/api/remote/data` | P | Instantánea pública de la batería para clientes remotos |
 | GET | `/api/dashboard` | P | Dashboard combinado (WiFi, MQTT, batería, salud, SD, sistema) |
-| GET | `/api/log` | P | Búfer del log del dispositivo (texto) |
-| GET | `/api/log/level` | P | Flags de nivel de log |
+| GET | `/api/log` | A | Búfer del log del dispositivo (texto) |
+| GET | `/api/log/level` | A | Flags de nivel de log |
 | POST | `/api/log/level` | A | Fijar los flags de nivel de log |
 | GET | `/api/language` | P | Idioma de la UI (`en`/`es`) |
 | POST | `/api/language` | A | Fijar el idioma de la UI |
 | GET | `/api/modules` | P | Instantánea PWR por módulo + delta de celdas |
 | GET | `/api/health` | P | Salud por módulo, extremos de celdas de hoy, eventos, umbrales |
 | POST | `/api/health` | A | Actualizar umbrales de aviso/error de delta de celdas |
-| GET | `/api/health/reset` | A | Borrar el historial de salud |
+| POST | `/api/health/reset` | A | Borrar el historial de salud |
 | GET | `/api/statistics` | P | Instantánea STAT por módulo (SOH, ciclos, alarmas) |
-| POST | `/api/statistics/load` | P | Encolar `stat N` para cada módulo presente |
+| POST | `/api/statistics/load` | A | Encolar `stat N` para cada módulo presente |
 | GET | `/api/cells` | P | Tensiones de celdas + SOC por módulo |
 | POST | `/api/cells/load` | P | Encolar `bat N` para cada módulo presente |
 | GET | `/api/screen` | A | Config de pantalla + estado en runtime + vista renderizada |
@@ -926,6 +971,8 @@ de la batería responde **`409 Conflict`** en lugar de trabajar: MQTT, `/api/pwr
 | POST | `/api/wifi` | A | Conectar a una red WiFi |
 | POST | `/api/wifi/enabled` | A | Activar/desactivar el radio WiFi |
 | GET | `/api/wifi/scan` | A | Escanear redes cercanas |
+| GET | `/api/ap` | A | Ajustes de contraseña del punto de acceso |
+| POST | `/api/ap` | A | Guardar la contraseña del punto de acceso |
 | GET | `/api/network` | A | Ajustes IP estática / DHCP |
 | POST | `/api/network` | A | Guardar ajustes de red |
 | GET | `/api/time` | A | Ajustes de hora/NTP/zona horaria |
@@ -936,6 +983,7 @@ de la batería responde **`409 Conflict`** en lugar de trabajar: MQTT, `/api/pwr
 | POST | `/api/remote` | A | Guardar la config de monitorización remota |
 | GET | `/api/autoreboot` | A | Ajustes de reinicio programado |
 | POST | `/api/autoreboot` | A | Guardar ajustes de reinicio programado |
+| GET | `/api/password` | A | Si se usa la contraseña de fábrica |
 | POST | `/api/password` | A | Cambiar la contraseña de configuración |
 | GET | `/api/version` | A | Versión de firmware (texto) |
 | GET | `/api/storageinfo` | A | Uso de SPIFFS + NVS |
@@ -943,10 +991,12 @@ de la batería responde **`409 Conflict`** en lugar de trabajar: MQTT, `/api/pwr
 | POST | `/api/factoryreset` | A | Reset de fábrica (borrar NVS + reinicio) |
 | POST | `/api/wifireset` | A | Reset de credenciales WiFi (caer a AP) |
 | POST | `/api/ota` | A | Subir firmware por HTTP (multipart) |
+| GET | `/api/arduinoota` | A | Si ArduinoOTA está activado |
+| POST | `/api/arduinoota` | A | Activar o desactivar ArduinoOTA |
 | GET | `/fm/list` | A | Listar un directorio SPIFFS o SD |
 | GET | `/fm/download` | A | Descargar un archivo |
-| GET | `/fm/delete` | A | Borrar un archivo |
-| GET | `/fm/deleteall` | A | Borrar todos los archivos de un directorio |
+| POST | `/fm/delete` | A | Borrar un archivo |
+| POST | `/fm/deleteall` | A | Borrar todos los archivos de un directorio |
 | POST | `/fm/upload` | A | Subir un archivo (multipart) |
 | GET | `/api/sdcard/config` | A | Config de registro/exportación SD |
 | POST | `/api/sdcard/config` | A | Guardar la config de registro/exportación SD |
@@ -954,7 +1004,7 @@ de la batería responde **`409 Conflict`** en lugar de trabajar: MQTT, `/api/pwr
 | POST | `/api/sdcard/export/history` | A | Iniciar una exportación de historial BMS |
 | POST | `/api/sdcard/export/stop` | A | Detener la exportación en curso |
 | GET | `/api/sdcard/export/status` | A | Progreso/estado de la exportación |
-| GET | `/req` | A | Enviar un comando crudo de consola de la batería |
+| POST | `/req` | A | Enviar un comando crudo de consola de la batería |
 | GET | `/api/lastframe` | A | Última trama UART (texto) |
 | GET | `/api/framedump` | A | Volcado de la última trama cruda (texto) |
 
@@ -1101,8 +1151,8 @@ batería, resumen de salud, tarjeta SD e info de sistema. Se envía como JSON tr
   "system": {
     "time": "2026-12-19 10:15:45",
     "uptime": "2h 13m 5s",
-    "version": "0.97",
-    "cpu": { "load0": "n/a", "load1": "n/a", "tasks": [] },
+    "version": "0.98",
+    "cpu": { "load0": 35, "load1": 4, "tasks": [] },
     "mem": {
       "heap_total": 293228,
       "heap_free": 141376,
@@ -1141,8 +1191,8 @@ batería, resumen de salud, tarjeta SD e info de sistema. Se envía como JSON tr
 | `system.time` | string | Hora local `YYYY-MM-DD HH:MM:SS` |
 | `system.uptime` | string | Texto de tiempo encendido |
 | `system.version` | string | Versión de firmware |
-| `system.cpu.load0` / `load1` | int \| string | Carga por núcleo (%); `"n/a"` cuando el core no soporta runtime-stats (cores oficiales ESP32) |
-| `system.cpu.tasks[]` | array | Por tarea `{name, runtime, percent}`; vacío en cores oficiales |
+| `system.cpu.load0` / `load1` | int \| string | Carga por núcleo (%), media de los últimos 5 s; `"n/a"` durante los primeros segundos tras arrancar |
+| `system.cpu.tasks[]` | array | Siempre vacío; se mantiene para los clientes existentes |
 | `system.mem.heap_*` | int | Totales del heap de 8 bits (bytes); `heap_used` = total−free |
 | `system.mem.psram_*` | int | Presente solo si hay PSRAM (no en la CYD) |
 
@@ -1209,7 +1259,7 @@ Actualiza los umbrales de delta de celdas. Cuerpo: `{ "cellDiffWarn": <int mV>, 
 (las claves omitidas conservan su valor actual). Respuesta `200 text/plain`: `Health config saved`.
 Errores: `400` cuerpo ausente/inválido, `409` modo cliente.
 
-### GET `/api/health/reset` — Basic Auth
+### POST `/api/health/reset` — Basic Auth
 
 Borra el historial de salud y re-deriva el estado de la instantánea actual.
 Respuesta `200 text/plain`: `OK`. Error: `409` modo cliente.
@@ -1257,7 +1307,7 @@ Instantánea STAT por módulo.
 `ov`/`hv`/`lv`/`uv` = contadores de alarma de sobretensión / alta tensión / baja tensión /
 bajatensión; `lifeWarn`/`lifeAlarm` = aviso/alarma de fin de vida. Error: `409` modo cliente.
 
-### POST `/api/statistics/load` — Pública
+### POST `/api/statistics/load` — Basic Auth
 
 Encola `stat N` para cada módulo presente para refrescar la instantánea de inmediato.
 Respuesta `200 text/plain`: `OK`. Errores: `400` sin módulos, `409` modo cliente.
@@ -1343,18 +1393,19 @@ fuerza a false); la pantalla solo se cambia a la fuerza cuando `enabled` cambió
 Respuesta `200 text/plain`: `Screen config saved`. Errores: `400` cuerpo ausente / sin WiFi,
 `409` JSON inválido.
 
-### GET `/api/log` — Pública
+### GET `/api/log` — Basic Auth
 
 Devuelve el búfer del log del dispositivo como `text/plain` (instantánea).
 
-### GET `/api/log/level` — Pública
+### GET `/api/log/level` — Basic Auth
 
 **Respuesta — `200 application/json`**: `{ "info": true, "warn": true, "error": true, "debug": false }`
 
 ### POST `/api/log/level` — Basic Auth
 
 Cuerpo `{ "info": bool, "warn": bool, "error": bool, "debug": bool }` (las claves omitidas
-conservan su valor; `debug` por defecto false). Respuesta `200 text/plain`: `Log level
+conservan su valor; `debug` por defecto false). `debug` no se guarda: se apaga en cada
+arranque. Respuesta `200 text/plain`: `Log level
 updated`. Errores: `400` cuerpo ausente/inválido.
 
 ## Configuración de datos de batería
@@ -1372,6 +1423,8 @@ paralelos `headers`/`values` y un array `fields`. Cada **objeto de campo** tiene
 | `sendMQTT` | bool | Publicar este campo por MQTT |
 | `sendPayload` | bool | Incluir este campo en la carga |
 | `raw` / `value` | string | Valor crudo actual de la última trama |
+
+Los caracteres `|`, CR y LF se eliminan de `display`, `factor` y `unit` al guardarlos.
 
 Solo se devuelven en `fields` los campos almacenados en NVS. Los endpoints `POST .../set`
 correspondientes aceptan el mismo array `fields` (más `config`/`mqtt`) y lo persisten.
@@ -1393,8 +1446,8 @@ correspondientes aceptan el mismo array `fields` (más `config`/`mqtt`) y lo per
 }
 ```
 
-`config.intervalPwr` en ms (por defecto 60000); `config.useFahrenheit` cambia la unidad de
-temperatura. Error: `409` modo cliente.
+`config.intervalPwr` en ms (por defecto 60000, mínimo 10000: uno menor recibe `400`); `config.useFahrenheit` envía por
+MQTT todas las temperaturas en °F, también la máxima del conjunto. Error: `409` modo cliente.
 
 ### POST `/api/pwr/set` — Basic Auth
 
@@ -1447,7 +1500,7 @@ text/plain`: `BAT settings saved` (añade un aviso si el intervalo queda por deb
 }
 ```
 
-`config.intervalStat` en ms (por defecto 1800000); `config.enableStat` interruptor maestro.
+`config.intervalStat` en ms (por defecto 1800000, mínimo 60000: uno menor recibe `400`); `config.enableStat` interruptor maestro.
 Error: `409` modo cliente.
 
 ### POST `/api/stat/set` — Basic Auth (formato de línea empaquetado)
@@ -1487,22 +1540,39 @@ indicación contraria.
   `{ "nets": [ { "ssid": string, "rssi": int, "enc": int } ] }` (`enc` = código de tipo de
   cifrado WiFi).
 
+### Punto de acceso
+
+- **GET `/api/ap`** — Basic Auth. Respuesta `200 application/json`:
+  `{ "ssid": string, "passwordEnabled": bool, "hasPassword": bool }`. La contraseña guardada
+  nunca se devuelve.
+- **POST `/api/ap`** — Basic Auth. Cuerpo `{ "passwordEnabled": bool, "password": string }`. La
+  contraseña debe tener de 8 a 63 caracteres ASCII imprimibles; un valor vacío conserva la
+  guardada. Si el AP está activo y cambia su seguridad, se reinicia y desconecta a sus
+  clientes. Respuesta `200 text/plain`: `Access point saved`. Error `400` (contraseña no
+  válida, campo de tipo incorrecto, o protección activada sin contraseña). Valor de fábrica: AP abierto.
+
 ### Red (IP estática / DHCP)
 
 - **GET `/api/network`** — Basic Auth. Respuesta `200 application/json`:
   `{ "dhcp": bool, "ip": string, "mask": string, "gw": string, "dns": string }`
   (`dhcp` = true cuando no hay IP estática configurada).
 - **POST `/api/network`** — Basic Auth. Cuerpo `{ "dhcp": bool, "ip": string, "mask": string,
-  "gw": string, "dns": string }` → `200 text/plain`: `Network saved`. Error `400`.
+  "gw": string, "dns": string }` → `200 text/plain`: `Network saved`. Con `dhcp` a false se
+  comprueban las direcciones: máscara de /8 a /30, puerta de enlace en la misma red, y `dns`
+  puede ir vacío (se usa la puerta de enlace). Se aplica en el siguiente arranque o conexión
+  WiFi. Error `400`.
 
 ### Hora / NTP / zona horaria
 
 - **GET `/api/time`** — Basic Auth. Respuesta `200 application/json`:
   `{ "manual_mode": bool, "manual_date": string, "manual_time": string,
-     "use_gateway_ntp": bool, "manual_ntp": bool, "server": string, "timezone": string }`
-- **POST `/api/time`** — Basic Auth. Cuerpo con las mismas claves (`manual_date` =
-  `YYYY-MM-DD`, `manual_time` = `HH:MM`, `server` por defecto `pool.ntp.org`, `timezone` p.
-  ej. `Africa/Casablanca`). Aplica el reloj manual de inmediato cuando `manual_mode` está
+     "use_gateway_ntp": bool, "manual_ntp": bool, "server": string, "server_in_use": string,
+     "timezone": string }`. `server` es el servidor manual guardado; `server_in_use` es el que
+  se consulta ahora, vacío antes de la primera sincronización y con hora manual.
+- **POST `/api/time`** — Basic Auth. Cuerpo con las mismas claves salvo `server_in_use` (`manual_date` =
+  `YYYY-MM-DD`, `manual_time` = `HH:MM`, `server` conserva el guardado si falta y es
+  `pool.ntp.org` si está vacío, `timezone` p. ej. `Africa/Casablanca`). Aplica de inmediato la
+  zona horaria y el servidor NTP, y el reloj manual cuando `manual_mode` está
   activo con fecha+hora completas. Respuesta `200 text/plain`: `Time saved`. Error `400`.
 
 ### MQTT
@@ -1542,9 +1612,13 @@ indicación contraria.
 
 ### Contraseña
 
+- **GET `/api/password`** — Basic Auth. Respuesta `200 application/json`:
+  `{ "isDefault": bool }` (`true` mientras se use la contraseña de fábrica). La contraseña
+  nunca se devuelve.
 - **POST `/api/password`** — Basic Auth. Cuerpo `{ "password": string }`. Debe ser
-  alfanumérica (A–Z a–z 0–9), máx. 20 caracteres (`400` en caso contrario); un valor vacío
-  la deja sin cambio. Respuesta `200 text/plain`: `Password saved` (o `Password unchanged`
+  alfanumérica (A–Z a–z 0–9), de 8 a 20 caracteres (`400` en caso contrario); un valor vacío
+  la deja sin cambio. Una contraseña más corta guardada por una versión anterior sigue
+  funcionando. Respuesta `200 text/plain`: `Password saved` (o `Password unchanged`
   cuando está vacía).
 
 ## File manager (`/fm/*`)
@@ -1569,12 +1643,12 @@ Transmite el archivo como adjunto (`Content-Disposition: attachment`), con el ti
 contenido inferido de la extensión, en trozos de 512 bytes. Errores: `400` ruta
 ausente/inválida, `404` no encontrado.
 
-### GET `/fm/delete`
+### POST `/fm/delete`
 
 Parámetros de consulta `file` (obligatorio) y `path` opcional. Borra un archivo. Respuesta
 `200 text/plain`: `OK`. Errores: `400`, `404`.
 
-### GET `/fm/deleteall`
+### POST `/fm/deleteall`
 
 Parámetro de consulta `path` (directorio, por defecto `/`). Borra los archivos **directamente
 dentro** de ese directorio (no recursivo; los subdirectorios se omiten). Respuesta `200
@@ -1672,19 +1746,20 @@ Detiene la exportación en curso. Respuesta `200 text/plain`: `Export stopped`.
 
 ## Consola y diagnóstico
 
-- **GET `/req`** — Basic Auth. Parámetro de consulta `code` = un comando crudo de consola de
+- **POST `/req`** — Basic Auth. Parámetro de consulta `code` = un comando crudo de consola de
   la batería (p. ej. `pwr`, `bat 1`, `stat 2`). Lo encola en el planificador. Respuesta `200
   text/plain`: `OK`. Errores: `400` comando vacío, `409` modo cliente (sin batería local).
-- **GET `/api/lastframe`** — Basic Auth. Devuelve la última trama UART decodificada como
-  `text/plain`, esperando hasta 2 s a que llegue una (responde `TIMEOUT` si no llega
-  ninguna). Error `409` modo cliente.
+- **GET `/api/lastframe`** — Basic Auth. Nunca espera. Sin parámetros, la última respuesta
+  de la batería como `text/plain`, sea del comando que sea. Con `cmd` = el comando enviado a
+  `POST /req`: `200` y su respuesta una sola vez, o `204` mientras no ha llegado. Solo se
+  guarda la petición más reciente. Error `409` modo cliente.
 - **GET `/api/framedump`** — Basic Auth. Devuelve el volcado de la última trama cruda como
   `text/plain`. Error `409` modo cliente.
 
 ## Servicio y control
 
 - **GET `/api/version`** — Basic Auth. Respuesta `200 text/plain`: la versión de firmware
-  (p. ej. `0.97`).
+  (p. ej. `0.98`).
 - **GET `/api/storageinfo`** — Basic Auth. Respuesta `200 application/json`:
   `{ "spiffs_total": int, "spiffs_used": int, "spiffs_free": int,
      "nvs_total": int, "nvs_used": int, "nvs_free": int }` (bytes / entradas NVS).
@@ -1696,9 +1771,15 @@ Detiene la exportación en curso. Respuesta `200 text/plain`: `Export stopped`.
   Respuesta `200 text/plain`: `WiFi reset`.
 - **POST `/api/ota`** — Basic Auth. Subida de firmware (multipart, campo `file`). El nombre
   del archivo debe terminar en `.bin` **y** contener `Pylontech`; la imagen debe medir
-  100 KB–2 MB. Flashea la ranura OTA inactiva y reinicia al terminar. Respuesta `200
-  text/plain`: `OK` (o `500` `OTA error`). Errores: `400` nombre/tamaño inválido, `401` no
-  autorizado, `500` error de flasheo.
+  como mínimo 100 KB y caber en la partición (1.769.472 bytes). Flashea la ranura OTA
+  inactiva y reinicia solo si termina bien. Respuesta `200 text/plain`: `OK` (o `500`
+  `OTA error`). Errores: `400` nombre/tamaño inválido o falta el archivo, `401` no autorizado, `500` error de flasheo; el dispositivo sigue con el firmware actual.
+- **GET `/api/arduinoota`** — Basic Auth. Respuesta `200 application/json`:
+  `{ "enabled": bool }`.
+- **POST `/api/arduinoota`** — Basic Auth. Cuerpo `{ "enabled": bool }` (`400` en caso
+  contrario). Activa o desactiva ArduinoOTA (puerto de red del IDE de Arduino, `3232`) sin
+  reiniciar. Desactivado de forma predeterminada; pide la contraseña de configuración.
+  Respuesta: igual que `GET`.
 
 > **Seguridad OTA:** flashea solo una imagen producida por una compilación reciente de este
 > firmware. Flashear un `.bin` obsoleto o ajeno puede inutilizar (brick) el dispositivo o
