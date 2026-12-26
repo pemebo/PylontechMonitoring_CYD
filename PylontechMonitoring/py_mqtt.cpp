@@ -439,6 +439,18 @@ static String sanitizeId(const String& in) {
 }
 
 /* ---------------------------------------------------------------------------
+   HOME ASSISTANT TEMPLATE
+   ---------------------------------------------------------------------------
+   Reads the value with that JSON key. The key can come from the user or the
+   battery: value_json.Name is not valid with spaces, dots or a first digit.
+--------------------------------------------------------------------------- */
+static String valueTemplate(String key) {
+    key.replace("\\", "\\\\");
+    key.replace("'", "\\'");
+    return "{{ value_json['" + key + "'] }}";
+}
+
+/* ---------------------------------------------------------------------------
    DECIMAL PRECISION BASED ON UNIT
 --------------------------------------------------------------------------- */
 int PyMqtt::decimalsForUnit(const String& unit) {
@@ -582,6 +594,8 @@ void PyMqtt::publishBat(int index, const BatteryModule& mod) {
 
     config.lastMqttContact = config.getCurrentTimeString();
 
+    if (doc.isNull()) return;   // no marked fields
+
     String payload;
     serializeJson(doc, payload);
 
@@ -614,6 +628,8 @@ void PyMqtt::publishBatCells(int moduleIndex, const std::vector<BatData>& batCel
 
             doc[key] = value;
         }
+
+        if (doc.isNull()) continue;   // no marked fields
 
         String payload;
         serializeJson(doc, payload);
@@ -654,6 +670,8 @@ void PyMqtt::publishStat(int moduleIndex, const StatData& stat) {
         doc[display] = value.c_str();
 
     }
+
+    if (doc.isNull()) return;   // no marked fields
 
     String payload;
     serializeJson(doc, payload);
@@ -711,11 +729,8 @@ void PyMqtt::publishDiscoveryStack() {
         String key = kv.key().c_str();   // e.g. "StackVoltAvg"
         String fullName = key;           // Display name in HA
 
-        // Build unique_id and entity_id from cleaned prefix + key
+        // Build unique_id from cleaned prefix + key
         String uniqueId = prefixId + "_stack_" + sanitizeId(key);
-
-        String entityId = uniqueId;      // HA later makes sensor.<entityId>
-        // entityId is already lowercase/safe via sanitizeId
 
         String discTopic = "homeassistant/sensor/" + uniqueId + "/config";
 
@@ -724,7 +739,7 @@ void PyMqtt::publishDiscoveryStack() {
         // Visible name in HA (unchanged)
         doc["name"]   = fullName;
         doc["uniq_id"] = uniqueId;
-        doc["obj_id"]  = entityId;
+        doc["default_entity_id"] = "sensor." + uniqueId;
 
         doc["state_topic"]    = stateTopic;
         doc["value_template"] = "{{ value_json." + key + " }}";
@@ -779,7 +794,7 @@ void PyMqtt::publishDiscoveryStack() {
     JsonDocument doc;
     doc["name"] = "Health State";
     doc["uniq_id"] = uniqueId;
-    doc["obj_id"] = uniqueId;
+    doc["default_entity_id"] = "sensor." + uniqueId;
 
     doc["state_topic"] = stateTopic;
     doc["value_template"] = "{{ value_json.HealthState }}";
@@ -804,7 +819,7 @@ void PyMqtt::publishDiscoveryStack() {
     JsonDocument doc;
     doc["name"] = "Module State";
     doc["uniq_id"] = uniqueId;
-    doc["obj_id"] = uniqueId;
+    doc["default_entity_id"] = "sensor." + uniqueId;
 
     doc["state_topic"] = stateTopic;
     doc["value_template"] = "{{ value_json.ModuleState }}";
@@ -823,7 +838,7 @@ void PyMqtt::publishDiscoveryStack() {
    DISCOVERY: PWR MODULE
    ---------------------------------------------------------------------------
    - Visible names (doc["name"]) remain exactly as user entered them
-   - unique_id, obj_id, dev.ids are sanitized for HA compatibility
+   - unique_id, default_entity_id, dev.ids are sanitized for HA compatibility
    - JSON keys use normalizeName(fc.display) exactly like publishBat()
    - Text + Date fields send NO metadata (HA would reject them otherwise)
 --------------------------------------------------------------------------- */
@@ -855,9 +870,6 @@ void PyMqtt::publishDiscoveryPwrModule(int moduleIndex) {
             String(moduleIndex) + "_" +
             sanitizeId(displayKey);
 
-        // Entity ID (HA will prepend sensor.)
-        String entityId = uniqueId;
-
         // Discovery topic
         String discTopic =
             "homeassistant/sensor/" + uniqueId + "/config";
@@ -867,14 +879,14 @@ void PyMqtt::publishDiscoveryPwrModule(int moduleIndex) {
         // Visible name in HA (unchanged)
         doc["name"]    = friendly;
         doc["uniq_id"] = uniqueId;
-        doc["obj_id"]  = entityId;
+        doc["default_entity_id"] = "sensor." + uniqueId;
 
         // State topic
         doc["state_topic"] = stateTopic;
 
         // Template must match publisher JSON key
         doc["value_template"] =
-            "{{ value_json." + displayKey + " }}";
+            valueTemplate(displayKey);
 
         /* ---------------------------------------------------------
            TEXT FIELDS → no metadata at all
@@ -918,7 +930,7 @@ void PyMqtt::publishDiscoveryPwrModule(int moduleIndex) {
    DISCOVERY: BAT CELL FIELD
    ---------------------------------------------------------------------------
    - Visible names (doc["name"]) remain exactly as user entered them
-   - unique_id, obj_id, dev.ids are sanitized for HA compatibility
+   - unique_id, default_entity_id, dev.ids are sanitized for HA compatibility
    - JSON keys use fc.display exactly like publishBatCells()
 --------------------------------------------------------------------------- */
 void PyMqtt::publishDiscoveryBatCell(int moduleIndex, int cellIndex) {
@@ -953,9 +965,6 @@ void PyMqtt::publishDiscoveryBatCell(int moduleIndex, int cellIndex) {
             String(cellIndex + 1) + "_" +
             sanitizeId(key);
 
-        // Entity ID (HA will prepend sensor.)
-        String entityId = uniqueId;
-
         // Discovery topic
         String discTopic =
             "homeassistant/sensor/" + uniqueId + "/config";
@@ -965,14 +974,14 @@ void PyMqtt::publishDiscoveryBatCell(int moduleIndex, int cellIndex) {
         // Visible name in HA (unchanged)
         doc["name"]    = friendly;
         doc["uniq_id"] = uniqueId;
-        doc["obj_id"]  = entityId;
+        doc["default_entity_id"] = "sensor." + uniqueId;
 
         // State topic
         doc["state_topic"] = stateTopic;
 
         // Template must match publisher JSON key
         doc["value_template"] =
-            "{{ value_json." + key + " }}";
+            valueTemplate(key);
 
         // Unit + device_class + precision
         bool isNumeric =
@@ -1016,7 +1025,7 @@ void PyMqtt::publishDiscoveryBatCell(int moduleIndex, int cellIndex) {
    DISCOVERY: STAT MODULE
    ---------------------------------------------------------------------------
    - Visible names (doc["name"]) remain exactly as user entered them
-   - unique_id, obj_id, dev.ids are sanitized for HA compatibility
+   - unique_id, default_entity_id, dev.ids are sanitized for HA compatibility
    - JSON keys use normalizeName(fc.display) exactly like publishStat()
 --------------------------------------------------------------------------- */
 void PyMqtt::publishDiscoveryStatModule(int moduleIndex) {
@@ -1049,9 +1058,6 @@ void PyMqtt::publishDiscoveryStatModule(int moduleIndex) {
             String(moduleIndex) + "_" +
             sanitizeId(displayKey);
 
-        // Entity ID (HA will prepend sensor.)
-        String entityId = uniqueId;
-
         // Discovery topic
         String discTopic =
             "homeassistant/sensor/" + uniqueId + "/config";
@@ -1061,14 +1067,14 @@ void PyMqtt::publishDiscoveryStatModule(int moduleIndex) {
         // Visible name in HA (unchanged)
         doc["name"]    = friendly;
         doc["uniq_id"] = uniqueId;
-        doc["obj_id"]  = entityId;
+        doc["default_entity_id"] = "sensor." + uniqueId;
 
         // State topic
         doc["state_topic"] = stateTopic;
 
         // Template must match publisher JSON key
         doc["value_template"] =
-            "{{ value_json." + displayKey + " }}";
+            valueTemplate(displayKey);
 
         // Unit + device_class + precision
         addDiscoveryMeta(doc, fc);

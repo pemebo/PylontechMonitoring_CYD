@@ -383,7 +383,7 @@ public:
     ScreenConfig screen;
     RemoteConfig remote;
 
-    String firmwareVersion = "0.98";
+    String firmwareVersion = "0.99";
     String lastPwrUpdate   = "";
     uint16_t detectedModules = 0;
 

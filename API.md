@@ -1,6 +1,6 @@
 # HTTP API Reference / Referencia de la API HTTP
 
-Firmware **Pylontech Monitoring (CYD / ESP32)** — version 0.98.
+Firmware **Pylontech Monitoring (CYD / ESP32)** — version 0.99.
 
 This document specifies the HTTP APIs the firmware exposes: every endpoint, its input
 parameters and the values returned in the JSON (or text) response. It is written in
@@ -268,7 +268,7 @@ health summary, SD card and system info. Sent as chunked JSON.
   "system": {
     "time": "2026-12-19 10:15:45",
     "uptime": "2h 13m 5s",
-    "version": "0.98",
+    "version": "0.99",
     "cpu": { "load0": 35, "load1": 4, "tasks": [] },
     "mem": {
       "heap_total": 293228,
@@ -860,7 +860,7 @@ Stops the running export. Response `200 text/plain`: `Export stopped`.
 ## Service & control
 
 - **GET `/api/version`** — Auth. Response `200 text/plain`: the firmware version (e.g.
-  `0.98`).
+  `0.99`).
 - **GET `/api/storageinfo`** — Auth. Response `200 application/json`:
   `{ "spiffs_total": int, "spiffs_used": int, "spiffs_free": int,
      "nvs_total": int, "nvs_used": int, "nvs_free": int }` (bytes / NVS entries).
@@ -1151,7 +1151,7 @@ batería, resumen de salud, tarjeta SD e info de sistema. Se envía como JSON tr
   "system": {
     "time": "2026-12-19 10:15:45",
     "uptime": "2h 13m 5s",
-    "version": "0.98",
+    "version": "0.99",
     "cpu": { "load0": 35, "load1": 4, "tasks": [] },
     "mem": {
       "heap_total": 293228,
@@ -1759,7 +1759,7 @@ Detiene la exportación en curso. Respuesta `200 text/plain`: `Export stopped`.
 ## Servicio y control
 
 - **GET `/api/version`** — Basic Auth. Respuesta `200 text/plain`: la versión de firmware
-  (p. ej. `0.98`).
+  (p. ej. `0.99`).
 - **GET `/api/storageinfo`** — Basic Auth. Respuesta `200 application/json`:
   `{ "spiffs_total": int, "spiffs_used": int, "spiffs_free": int,
      "nvs_total": int, "nvs_used": int, "nvs_free": int }` (bytes / entradas NVS).

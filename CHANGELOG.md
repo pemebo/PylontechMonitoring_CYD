@@ -1,6 +1,12 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## 2026-12-26
+- 0.99
+- Fix: in Home Assistant, the cell fields with spaces or dots in the name (Base State, Volt. State, Curr. State, Temp. State) had no value, because their template was not valid
+- Fix: `null` is no longer sent over MQTT for modules, cells and statistics without marked fields
+- Fix: the Home Assistant discovery uses `default_entity_id`; current versions no longer have `obj_id`. The sensors that already exist keep their unique id
+
 ## 2026-12-25
 - 0.98
 - Security: optional WPA2 password for the device access point (Settings → "Access point (AP)", `GET/POST /api/ap`). The AP stays open by default so the first setup needs no password
